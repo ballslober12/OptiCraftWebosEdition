@@ -1,0 +1,19 @@
+{
+    "id": "com.opticraft.webos",
+    "version": "@VERSION@",
+    "vendor": "OptiCraft",
+    "type": "web",
+    "main": "OptiCraft",
+    "title": "OptiCraft webOS",
+    "appDescription": "Optimised Minecraft-style sandbox game for webOS. Choose your assets.pak source (USB or internal) on first boot and play.",
+    "iconColor": "#2f6f3f",
+    "icon": "icon.png",
+    "requiredMemory": 256,
+    "checkUpdateOnLaunch": false,
+    "noSplashOnLaunch": true,
+    "window": {
+        "defaultWidth": 1280,
+        "defaultHeight": 720,
+        "windowIcon": "icon.png"
+    }
+}

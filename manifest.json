@@ -1,0 +1,11 @@
+{
+  "id": "com.opticraft.webos",
+  "title": "OptiCraft webOS",
+  "version": "1.7.3",
+  "maintainer": "ballslober12",
+  "icon": "https://raw.githubusercontent.com/ballslober12/OptiCraftWebosEdition/main/deploy/webos/icon.png",
+  "link": "https://github.com/ballslober12/OptiCraftWebosEdition",
+  "ipkUrl": "https://github.com/ballslober12/OptiCraftWebosEdition/releases/latest/download/com.opticraft.webos_1.7.3_arm.ipk",
+  "ipkHash": "REPLACE_WITH_SHA256_OF_BUILT_IPK",
+  "ipkSize": 0
+}

@@ -376,7 +376,10 @@ build-wii.bat
 # build
 build/
 # Local deploy packages (binaries + user assets)
-deploy/
+deploy/*
+!deploy/webos/
+!deploy/webos/appinfo.json
+!deploy/webos/icon.png
 
 srcorigjava/
 tests/
