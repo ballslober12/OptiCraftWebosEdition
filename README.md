@@ -42,7 +42,22 @@ The game needs the Minecraft asset tree (`assets/minecraft/...`, sounds under
    build uses the same pak); put `assets.pak` next to the executable. The
    runtime mounts it automatically (`PlatformResources::resolveExisting`).
 
-If neither is present the game starts but every texture/sound lookup fails.
+#### First-boot screen (USB vs internal)
+
+On startup the webOS build shows a boot screen that decides where `assets.pak`
+comes from:
+
+- **Source selection.** If a USB drive with an `assets.pak` is detected under
+  `/tmp/usb/s*` (webOS mounts removable media there), the screen offers `USB`
+  or `Internal`; otherwise it uses the internal app directory directly.
+- **Waiting screen.** If the chosen source has no `assets.pak` yet, a tiny HTTP
+  server starts on an ephemeral port and the screen shows
+  `waiting for an assets.pak` with `[Restart]` and `[Quit]` buttons. Open
+  `http://<tv-ip>:<port>` in a browser on the same network, upload
+  `assets.pak`, then press **Restart** on the TV to apply it.
+
+Controls: `Left/Right` to move, `A/X` (or OK/Enter) to confirm, `B/Start`
+(or Back/Esc) to quit.
 
 ## Build
 
@@ -156,6 +171,7 @@ Full tables in [CONTROLS.md](CONTROLS.md). Short version:
 | File | Role |
 |---|---|
 | `WebOSPlatform.cpp` | SDL2 init, ES 1.x window, the event pump (remote keys, mouse/pointer, `SDL_GameController`), `webos::log`, `webos.cfg`, frame stats, `makeOpaque` |
+| `BootManager.cpp` | first-boot flow: USB vs internal source selection, the `waiting for an assets.pak` screen with `[Restart]`/`[Quit]`, and the tiny HTTP upload server |
 | `WebOSOsk.cpp` | in-game on-screen keyboard (d-pad + buttons), drawn over the GUI |
 | `WebOSRender.h` | render-scale API (auto/fixed scale, viewport mapping) |
 | `render/WebOSGlesRenderBackend.cpp` | the `PcOpenGlRenderBackend` namespace implemented on OpenGL ES 1.x (display lists, GL_QUADS expansion, no occlusion queries) plus the offscreen render-scale pass |
