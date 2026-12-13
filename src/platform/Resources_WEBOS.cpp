@@ -24,9 +24,10 @@ std::string PlatformResources::audioDir()
 
 std::string PlatformResources::resolveExisting(const std::string& path)
 {
-    // The pak sits beside the exe and is keyed the way `path` is spelled here
-    // ("assets/...", "resources/..."); a hit answers with a pak:// path.
-    if (AssetPak::mountFrom(baseDir()) && AssetPak::exists(path))
+    // Use the mounted assets.pak (from the boot screen: internal or USB)
+    // whenever it holds the key. A pak is mounted before the game starts, so
+    // the loose-files fallback below is only used for the "no pak" installs.
+    if (AssetPak::mounted() && AssetPak::exists(path))
         return AssetPak::makePath(path);
 
     std::string resolved;
