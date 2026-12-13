@@ -17,6 +17,7 @@
 
 #include "lwjgl/GLContext.h"
 #include "pc/render/PcRenderBackend.h"
+#include "webos/BootManager.h"
 #include "webos/WebOSPlatform.h"
 
 namespace
@@ -88,8 +89,19 @@ int main(int argc, char *argv[])
 	int result = 0;
 	try
 	{
+		// Boot screen: choose the assets.pak source (USB vs internal) and wait
+		// for an assets.pak when none is present yet. Returns false if the user
+		// pressed Quit.
+		if (!webos::bootManagerRun())
+		{
+			webos::shutdown();
+			return 0;
+		}
+
 		pcRenderBackendSetRequested(PcRenderBackendType::OpenGL);
 		lwjgl::GLContext::instantiate();
+
+		webos::bootManagerMountAssets();
 
 		jstring username = loadUsername();
 		jstring auth = "-";

@@ -821,6 +821,12 @@ void swapBuffers()
 	}
 }
 
+void presentFrame()
+{
+	if (g_window != nullptr && g_context != nullptr)
+		SDL_GL_SwapWindow(g_window);
+}
+
 bool resizeSurface(int w, int h)
 {
 	if (g_window == nullptr)

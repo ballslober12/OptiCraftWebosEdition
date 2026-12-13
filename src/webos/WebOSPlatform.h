@@ -25,6 +25,10 @@ void shutdown();
 // SDL_GL_SwapWindow on the TV window, plus the per-5s frame statistics.
 void swapBuffers();
 
+// Present a frame the boot screen drew directly to the window framebuffer
+// (no render-scale pass, no stats): just SDL_GL_SwapWindow.
+void presentFrame();
+
 // Set the alpha of the framebuffer to 1 (colour and GL state untouched). The
 // webOS compositor treats alpha < 1 as transparent and the game clears with
 // alpha 0, so this is called by swapBuffers() unless opaque=0 in webos.cfg.
