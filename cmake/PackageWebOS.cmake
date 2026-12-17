@@ -15,6 +15,11 @@ endif()
 
 # appinfo.json is generated from deploy/webos/appinfo.json; the only
 # substitution is the version, taken from project(VERSION).
+# Only CMAKE_PROJECT_VERSION is exposed to subdirectories, not `VERSION`,
+# so expose the string as @VERSION@ for configure_file.
+if(NOT DEFINED VERSION AND CMAKE_PROJECT_VERSION)
+	set(VERSION "${CMAKE_PROJECT_VERSION}")
+endif()
 configure_file(deploy/webos/appinfo.json "${CMAKE_CURRENT_BINARY_DIR}/appinfo.json" @ONLY)
 file(READ "${CMAKE_CURRENT_BINARY_DIR}/appinfo.json" _appinfo)
 string(JSON WEBOS_APPINFO_ID GET "${_appinfo}" id)
