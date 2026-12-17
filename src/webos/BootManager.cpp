@@ -27,6 +27,7 @@
 #include <GLES/gl.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdarg>
 #include <cstdint>
@@ -42,6 +43,7 @@
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <ctype.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -109,6 +111,8 @@ const uint8_t kFont[][7] = {
 
 constexpr int kGlyphW = 5;
 constexpr int kGlyphH = 7;
+// Integer text scale so the 5x7 font is legible on a 1080p TV screen.
+constexpr int kTextScale = 3;
 
 void drawChar(int x, int y, uint8_t c, uint32_t color)
 {
@@ -119,6 +123,7 @@ void drawChar(int x, int y, uint8_t c, uint32_t color)
 	const float b = (color & 0xff) / 255.0f;
 
 	// GLES 1.x has no immediate mode: collect quads into a tight triangle list.
+	// Each glyph pixel is drawn as a kTextScale x kTextScale quad.
 	static constexpr int kMaxPx = kGlyphW * kGlyphH; // 35
 	GLfloat verts[6 * 2 * kMaxPx];
 	GLubyte cols[6 * 4 * kMaxPx];
@@ -148,9 +153,9 @@ void drawChar(int x, int y, uint8_t c, uint32_t color)
 		{
 			if (!(bits & (1u << (4 - col))))
 				continue;
-			const float px = static_cast<float>(x + col);
-			const float py = static_cast<float>(y + row);
-			quad(px, py, px + 1.0f, py + 1.0f);
+			const float px = static_cast<float>(x + col * kTextScale);
+			const float py = static_cast<float>(y + row * kTextScale);
+			quad(px, py, px + static_cast<float>(kTextScale), py + static_cast<float>(kTextScale));
 		}
 	}
 
@@ -168,7 +173,7 @@ void drawChar(int x, int y, uint8_t c, uint32_t color)
 
 int textWidth(const std::string &s)
 {
-	return static_cast<int>(s.size()) * (kGlyphW + 1);
+	return static_cast<int>(s.size()) * (kGlyphW + 1) * kTextScale;
 }
 
 void drawText(int x, int y, const char *fmt, ...)
@@ -178,11 +183,11 @@ void drawText(int x, int y, const char *fmt, ...)
 	va_start(ap, fmt);
 	vsnprintf(buf, sizeof(buf), fmt, ap);
 	va_end(ap);
-	int cx = x;
+	int cx = x + (kTextScale / 2); // small leading pad so glyphs have breathing room
 	for (const char *p = buf; *p; ++p)
 	{
 		drawChar(cx, y, static_cast<uint8_t>(*p), 0xffffff);
-		cx += kGlyphW + 1;
+		cx += (kGlyphW + 1) * kTextScale;
 	}
 }
 
@@ -273,11 +278,30 @@ public:
 	int port = 0;
 	std::string destDir;
 	std::thread th;
+	std::atomic<bool> stopping{false};
+
+	void stop()
+	{
+		// Set the flag FIRST so a serve() loop blocked in poll() wakes up within
+		// the poll timeout and exits on its own -- then it is safe to join().
+		stopping.store(true);
+		if (listenFd >= 0)
+		{
+			::shutdown(listenFd, SHUT_RDWR);
+			::close(listenFd);
+			listenFd = -1;
+		}
+		// Best-effort wake: send to the closed fd so a poll() returns instantly.
+		if (th.joinable())
+			th.join();
+		stopping.store(false);
+	}
 
 	bool start(const std::string &dir)
 	{
 		stop();
 		destDir = dir;
+		stopping.store(false);
 		listenFd = ::socket(AF_INET, SOCK_STREAM, 0);
 		if (listenFd < 0)
 		{
@@ -312,30 +336,39 @@ public:
 		return true;
 	}
 
-	void stop()
-	{
-		if (listenFd >= 0)
-		{
-			::shutdown(listenFd, SHUT_RDWR);
-			::close(listenFd);
-			listenFd = -1;
-		}
-		if (th.joinable())
-			th.join();
-	}
-
 	void serve()
 	{
-		while (!g_quit && listenFd >= 0)
+		for (;;)
 		{
+			if (stopping.load())
+				break;
+			if (listenFd < 0)
+				break;
+
+			// poll() with a short timeout so stop() is noticed promptly even if
+			// the listening socket is left in a state where poll returns EMFILE.
+			struct pollfd pfd;
+			pfd.fd = listenFd;
+			pfd.events = POLLIN;
+			int pr = ::poll(&pfd, 1, 250);
+			if (pr < 0 && errno != EINTR)
+			{
+				if (stopping.load())
+					break;
+				log("boot http: poll() failed: %s", strerror(errno));
+				break;
+			}
+			if (pr <= 0)
+				continue; // timeout or EINTR; re-check stopping
+
 			struct sockaddr_in cl;
 			socklen_t clen = sizeof(cl);
 			int c = ::accept(listenFd, (struct sockaddr *)&cl, &clen);
 			if (c < 0)
 			{
-				if (errno == EINTR)
+				if (errno == EINTR || errno == EAGAIN || errno == ECONNABORTED)
 					continue;
-				if (g_quit)
+				if (stopping.load())
 					break;
 				log("boot http: accept() failed: %s", strerror(errno));
 				continue;
@@ -524,28 +557,30 @@ void screenClear()
 void renderSourceSelect()
 {
 	const int W = width(), H = height();
+	const int lineH = (kGlyphH + 1) * kTextScale; // ~24 px per text line
 	fillRect(0, 0, W, H, 0xff101418);
-	int y = H / 2 - 80;
+
+	int y = std::max(40, H / 2 - (int)(lineH * 5.2f));
 	drawText(W / 2 - textWidth("OptiCraft webOS") / 2, y, "OptiCraft webOS");
-	y += 28;
+	y += lineH * 2;
 	drawText(W / 2 - textWidth("Choose where assets.pak comes from") / 2, y,
 	         "Choose where assets.pak comes from");
-	y += 40;
+	y += lineH * 3;
 
 	const char *internalLabel = "Internal  (app directory)";
 	const char *usbLabel = g_usbDetected == 0
 		? "USB  (/tmp/usb/s*) - no drive"
 		: "USB  (/tmp/usb/s*) - ready";
 
-	const int butW = 460, butH = 46, cx = W / 2;
+	const int butW = 720, butH = 90, cx = W / 2;
 
 	fillRect(cx - butW / 2, y, cx + butW / 2, y + butH, g_sel == 0 ? 0xff2f6f3f : 0xff20242a);
-	drawText(cx - textWidth(internalLabel) / 2, y + butH / 2 - 4, "%s", internalLabel);
-	y += butH + 12;
+	drawText(cx - textWidth(internalLabel) / 2, y + butH / 2 - lineH / 2, "%s", internalLabel);
+	y += butH + lineH;
 
 	fillRect(cx - butW / 2, y, cx + butW / 2, y + butH, g_sel == 1 ? 0xff2f6f3f : 0xff20242a);
-	drawText(cx - textWidth(usbLabel) / 2, y + butH / 2 - 4, "%s", usbLabel);
-	y += butH + 26;
+	drawText(cx - textWidth(usbLabel) / 2, y + butH / 2 - lineH / 2, "%s", usbLabel);
+	y += butH + lineH * 3;
 
 	drawText(cx - textWidth("A / X : confirm    left/right : move    B / Start : quit") / 2, y,
 	         "A / X : confirm    left/right : move    B / Start : quit");
@@ -554,43 +589,45 @@ void renderSourceSelect()
 void renderWaiting()
 {
 	const int W = width(), H = height();
+	const int lineH = (kGlyphH + 1) * kTextScale; // ~24 px per text line
 	fillRect(0, 0, W, H, 0xff101418);
-	int y = H / 2 - 90;
+
+	int y = std::max(40, H / 2 - (int)(lineH * 6.0f));
 	drawText(W / 2 - textWidth("OptiCraft webOS") / 2, y, "OptiCraft webOS");
-	y += 30;
+	y += lineH * 2;
 	drawText(W / 2 - textWidth("waiting for an assets.pak") / 2, y, "waiting for an assets.pak");
-	y += 30;
+	y += lineH * 2;
 
 	const bool have = fileExists(sourcePakPath(g_sourceDir));
 	const char *st = have ? "assets.pak present - press Restart" : "assets.pak missing";
 	drawText(W / 2 - textWidth(st) / 2, y, "%s", st);
-	y += 34;
+	y += lineH * 2;
 
 	if (g_server.port > 0)
 	{
 		drawText(W / 2 - textWidth("open in a browser on the same network:") / 2, y,
 		         "open in a browser on the same network:");
-		y += 16;
+		y += lineH;
 		char url[160];
 		snprintf(url, sizeof(url), "http://<tv-ip>:%d   (upload assets.pak)", g_server.port);
 		drawText(W / 2 - textWidth(url) / 2, y, "%s", url);
-		y += 20;
+		y += lineH;
 	}
 
-	y += 20;
-	const int butW = 220, butH = 46, cx = W / 2;
+	y += lineH;
+	const int butW = 300, butH = 90, cx = W / 2;
 	for (int i = 0; i < 2; ++i)
 	{
-		const int x0 = cx - butW - 12 + i * (butW + 24);
+		const int x0 = cx - butW - 16 + i * (butW + 32);
 		const char *label = (i == 0) ? "Restart" : "Quit";
 		fillRect(x0, y, x0 + butW, y + butH, g_sel == i ? 0xff2f6f3f : 0xff20242a);
-		drawText(x0 + butW / 2 - textWidth(label) / 2, y + butH / 2 - 4, "%s", label);
+		drawText(x0 + butW / 2 - textWidth(label) / 2, y + butH / 2 - lineH / 2, "%s", label);
 	}
-	y += butH + 24;
+	y += butH + lineH * 2;
 
 	drawText(cx - textWidth("Restart applies the new assets.pak") / 2, y,
 	         "Restart applies the new assets.pak");
-	y += 16;
+	y += lineH;
 	drawText(cx - textWidth("A / X : select    left/right : move    B / Start : quit") / 2, y,
 	         "A / X : select    left/right : move    B / Start : quit");
 }
