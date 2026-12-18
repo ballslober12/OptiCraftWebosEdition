@@ -436,7 +436,7 @@
 #  define PLATFORM_POPULATE_STEPS_PER_TICK             (PLATFORM_PC_LEGACY ? PC_LEGACY_POPULATE_STEPS_PER_TICK : PLATFORM_POPULATE_CHUNKS_PER_TICK)
 // See the PS2 branch above: 0 keeps the original stand-down on a tick that
 // published a column.
-#  define PLATFORM_POPULATE_STEPS_AFTER_PUBLISH        0
+#  define PLATFORM_POPULATE_STEPS_AFTER_PUBLISH        (PLATFORM_PC_LEGACY ? PC_LEGACY_POPULATE_STEPS_AFTER_PUBLISH : 0)
 #  define PLATFORM_POPULATE_BUDGET_US                  (PLATFORM_PC_LEGACY ? PC_LEGACY_POPULATE_BUDGET_US : 0)
 #  define PLATFORM_POPULATE_SNOW_COLUMNS_PER_STEP      (PLATFORM_PC_LEGACY ? PC_LEGACY_POPULATE_SNOW_COLUMNS_PER_STEP : 256)
 #  define PLATFORM_GENERATE_MAP_FEATURES               1
@@ -450,7 +450,7 @@
 #  define PLATFORM_GENERATION_FRAME_BUDGET_US           0
 // Shared per-frame cap over generation, populate and lighting (console only;
 // see platform/world/StreamingFrameBudget.h). 0 off.
-#  define PLATFORM_STREAMING_FRAME_BUDGET_US            0
+#  define PLATFORM_STREAMING_FRAME_BUDGET_US            (PLATFORM_PC_LEGACY ? PC_LEGACY_STREAMING_FRAME_BUDGET_US : 0)
 #  define PLATFORM_GENERATION_SOURCE_COLUMNS_PER_STEP   0
 #  define PLATFORM_STRUCTURE_SOURCE_COLUMNS_PER_STEP    0
 // MetadataChunkBlock jobs are the unit World::updatingLighting() processes on

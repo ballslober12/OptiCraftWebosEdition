@@ -16,7 +16,7 @@
 // The desktop worker keeps Chunk construction on the game thread (see the
 // scheduler construction in ChunkProvider.cpp), so saved chunks stay there too.
 #    define PLATFORM_ASYNC_CHUNK_DECODE                  0
-#    define PLATFORM_ASYNC_NEAREST_FIRST                 0
+#    define PLATFORM_ASYNC_NEAREST_FIRST                 PC_LEGACY_ASYNC_NEAREST_FIRST
 #  elif PLATFORM_WII
 #    define PLATFORM_ASYNC_GENERATION_QUEUE_LIMIT        PLATFORM_WII_ASYNC_GENERATION_QUEUE_LIMIT
 #    define PLATFORM_ASYNC_GENERATION_REQUESTS_PER_TICK  PLATFORM_WII_ASYNC_GENERATION_REQUESTS_PER_TICK

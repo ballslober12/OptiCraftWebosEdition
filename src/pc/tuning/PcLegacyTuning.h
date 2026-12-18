@@ -14,24 +14,49 @@
 // the renderer grid is at most 9x9 and never needs a 5-chunk cache ring.
 #define PC_LEGACY_CHUNK_CACHE_RADIUS 4
 #define PC_LEGACY_CHUNK_UNLOAD_RADIUS 5
-#define PC_LEGACY_PRELOAD_RADIUS_BLOCKS 64
+// The loading screen preloads ((2c/16)+1)^2 columns synchronously: 32 blocks is
+// a 5x5 grid instead of 9x9, roughly a third of the the load-time terrain work.
+// The faster async streamer below fills the rest around the player.
+#define PC_LEGACY_PRELOAD_RADIUS_BLOCKS 32
 #else
 #define PC_LEGACY_CHUNK_CACHE_RADIUS 5
 #define PC_LEGACY_CHUNK_UNLOAD_RADIUS 6
 #define PC_LEGACY_PRELOAD_RADIUS_BLOCKS 80
 #endif
 
+#if defined(WEBOS_PLATFORM)
+// Quad-core Cortex-A53: keep the generation worker fed and publish several
+// columns per tick/frame instead of one, so world load and explore streaming
+// are several times faster. A frame cap in the platform layer keeps the frame
+// rate balanced at 30-40 fps.
+#define PC_LEGACY_ASYNC_GENERATION_QUEUE_LIMIT 24
+#define PC_LEGACY_ASYNC_GENERATION_REQUESTS_PER_TICK 4
+#define PC_LEGACY_ASYNC_GENERATION_PUBLISH_PER_TICK 4
+#define PC_LEGACY_ASYNC_GENERATION_REQUESTS_PER_FRAME 4
+#define PC_LEGACY_ASYNC_GENERATION_PUBLISH_PER_FRAME 2
+#define PC_LEGACY_PREFETCH_CHUNK_INTERVAL_FRAMES 2
+#define PC_LEGACY_PREFETCH_CHUNKS_PER_STEP 2
+#else
 #define PC_LEGACY_ASYNC_GENERATION_QUEUE_LIMIT 6
 #define PC_LEGACY_ASYNC_GENERATION_REQUESTS_PER_TICK 1
 #define PC_LEGACY_ASYNC_GENERATION_PUBLISH_PER_TICK 1
 #define PC_LEGACY_ASYNC_GENERATION_REQUESTS_PER_FRAME 1
 #define PC_LEGACY_ASYNC_GENERATION_PUBLISH_PER_FRAME 0
+#define PC_LEGACY_PREFETCH_CHUNK_INTERVAL_FRAMES 4
+#define PC_LEGACY_PREFETCH_CHUNKS_PER_STEP 1
+#endif
 #define PC_LEGACY_ASYNC_GENERATION_THREAD_PRIORITY 32
 #define PC_LEGACY_ASYNC_GENERATION_AFFINITY_MASK 0
 #define PC_LEGACY_ASYNC_ISOLATED_BIOME_SOURCE 1
 #define PC_LEGACY_ENABLE_CHUNK_PREFETCH 1
-#define PC_LEGACY_PREFETCH_CHUNK_INTERVAL_FRAMES 4
-#define PC_LEGACY_PREFETCH_CHUNKS_PER_STEP 1
+
+#if defined(WEBOS_PLATFORM)
+// The worker takes the queued column nearest the player first, so the chunks
+// you are about to see appear before the far ones.
+#define PC_LEGACY_ASYNC_NEAREST_FIRST 1
+#else
+#define PC_LEGACY_ASYNC_NEAREST_FIRST 0
+#endif
 
 #define PC_LEGACY_SKIP_WORLD_PARTICLES 1
 #define PC_LEGACY_SKIP_RAIN_SNOW 1
@@ -62,21 +87,39 @@
 
 #define PC_LEGACY_MESH_BUDGET 1
 #define PC_LEGACY_MIN_RENDERER_UPDATES_PER_FRAME 1
+#if defined(WEBOS_PLATFORM)
+// Faster visible terrain: build two sections per frame within a larger (still
+// bounded) time slice, and let the incremental build advance more blocks per
+// step. The 40 fps frame cap leaves ~25 ms; ~7 ms of meshing fits comfortably.
+#define PC_LEGACY_MAX_RENDERER_UPDATES_PER_FRAME 2
+#define PC_LEGACY_RENDERER_UPDATE_CANDIDATES_PER_FRAME 24
+#define PC_LEGACY_SCHEDULER_MAX_STEPS_PER_FRAME 16
+#define PC_LEGACY_SCHEDULER_STEPS_PER_UPDATE_UNIT 4
+#define PC_LEGACY_CHUNK_BUILD_BUDGET_MS 7
+#define PC_LEGACY_CHUNK_BUILD_BLOCKS_PER_STEP 2048
+#define PC_LEGACY_CHUNK_BUILD_STEP_US 3500
+#else
 #define PC_LEGACY_MAX_RENDERER_UPDATES_PER_FRAME 1
 #define PC_LEGACY_RENDERER_UPDATE_CANDIDATES_PER_FRAME 12
 #define PC_LEGACY_SCHEDULER_MAX_STEPS_PER_FRAME 8
 #define PC_LEGACY_SCHEDULER_STEPS_PER_UPDATE_UNIT 4
 #define PC_LEGACY_CHUNK_BUILD_BUDGET_MS 5
-
 #define PC_LEGACY_CHUNK_BUILD_BLOCKS_PER_STEP 1024
 #define PC_LEGACY_CHUNK_BUILD_STEP_US 2500
+#endif
 #define PC_LEGACY_RENDERER_DEPENDENCY_REQUESTS_PER_STEP 1
 #define PC_LEGACY_COALESCE_MESH_REBUILDS 1
 #define PC_LEGACY_DEFER_MESH_DURING_POPULATE 1
 #define PC_LEGACY_POPULATE_MESH_DEFER_DISTANCE_SQ 1024.0f
 
+#if defined(WEBOS_PLATFORM)
+// More lighting jobs per frame, still time-bounded.
+#define PC_LEGACY_LIGHTING_UPDATES_PER_FRAME 160
+#define PC_LEGACY_LIGHTING_BUDGET_US 2000
+#else
 #define PC_LEGACY_LIGHTING_UPDATES_PER_FRAME 96
 #define PC_LEGACY_LIGHTING_BUDGET_US 1500
+#endif
 #define PC_LEGACY_LIGHTING_MERGE_SCAN 32
 #define PC_LEGACY_FAST_LIGHTING_CHUNK_ACCESS 1
 
@@ -136,9 +179,27 @@
 #define PC_LEGACY_POPULATE_SNOW_PASS 0
 #define PC_LEGACY_DEFERRED_POPULATE 1
 #define PC_LEGACY_INCREMENTAL_POPULATE 1
+#if defined(WEBOS_PLATFORM)
+// Decoration (trees/ores/etc.) runs at twice the step count with a larger time
+// slice, so a freshly generated area is populated much sooner.
+#define PC_LEGACY_POPULATE_CHUNKS_PER_TICK 2
+#define PC_LEGACY_POPULATE_STEPS_PER_TICK 8
+#define PC_LEGACY_POPULATE_BUDGET_US 2200
+#else
 #define PC_LEGACY_POPULATE_CHUNKS_PER_TICK 1
 #define PC_LEGACY_POPULATE_STEPS_PER_TICK 4
 #define PC_LEGACY_POPULATE_BUDGET_US 1200
+#endif
+#if defined(WEBOS_PLATFORM)
+// Shared per-frame cap over generation + populate + lighting drains, so they
+// cannot all spend their own ceilings in the same frame (keeps 30-40 fps
+// balanced). Also allow decoration steps on a tick that published a column.
+#define PC_LEGACY_STREAMING_FRAME_BUDGET_US 7000
+#define PC_LEGACY_POPULATE_STEPS_AFTER_PUBLISH 3
+#else
+#define PC_LEGACY_STREAMING_FRAME_BUDGET_US 0
+#define PC_LEGACY_POPULATE_STEPS_AFTER_PUBLISH 0
+#endif
 #define PC_LEGACY_POPULATE_SNOW_COLUMNS_PER_STEP 16
 #define PC_LEGACY_TERRAIN_DENSITY_OCTAVES 12
 #define PC_LEGACY_TERRAIN_SELECT_OCTAVES 6

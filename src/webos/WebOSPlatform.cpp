@@ -819,6 +819,32 @@ void swapBuffers()
 		g_statCopyMs = 0.0;
 		g_statDraws = 0;
 	}
+
+	// Balanced frame pacing: cap the frame rate (webos.cfg fps_cap=N, default
+	// 40 fps, 0 disables). With swap_interval=0 the TV compositor does not
+	// throttle swaps, so frame time swung between the CPU-bound and GPU-bound
+	// ends. Sleep the unused part of the frame period; the leftover CPU goes to
+	// the chunk generation worker.
+	{
+		static const int fpsCap = std::max(0, std::min(240, configInt("fps_cap", 40)));
+		static double nextFrame = 0.0;
+		if (fpsCap > 0)
+		{
+			const double period = 1.0 / static_cast<double>(fpsCap);
+			const double t = cpuSeconds(CLOCK_MONOTONIC);
+			if (nextFrame <= 0.0 || nextFrame < t - 0.25)
+				nextFrame = t;
+			nextFrame += period;
+			if (nextFrame > t)
+			{
+				const double wait = nextFrame - t;
+				struct timespec ts;
+				ts.tv_sec = static_cast<time_t>(wait);
+				ts.tv_nsec = static_cast<long>((wait - static_cast<double>(ts.tv_sec)) * 1e9);
+				nanosleep(&ts, nullptr);
+			}
+		}
+	}
 }
 
 void presentFrame()
