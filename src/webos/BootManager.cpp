@@ -622,8 +622,8 @@ void computeCharWidths()
 		{
 			for (int lx = 0; lx < charW; ++lx)
 			{
-				const int col = px[base + py * w + lx];
-				if (((col >> 24) & 0xff) > 16)
+				const int a = px[(base + py * w + lx) * 4 + 3]; // alpha byte
+				if (a > 16)
 				{
 					if (lx < l) l = lx;
 					if (lx > r) r = lx;
@@ -794,11 +794,6 @@ void drawPanoramaBackdrop()
 	const int W = width(), H = height();
 	const float t = g_panTimer;
 
-	// Left->right landscape faces. Order chosen for a coherent scene: face1 is
-	// the richest (trees + grass + sun), face0 (hills + water) and face2 (trees
-	// + water) frame it.
-	const int faces[3] = { 0, 1, 2 };
-
 	glActiveTexture(GL_TEXTURE0);
 	glClientActiveTexture(GL_TEXTURE0);
 	glEnable(GL_TEXTURE_2D);
@@ -809,35 +804,37 @@ void drawPanoramaBackdrop()
 	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 	glDisableClientState(GL_COLOR_ARRAY);
 
-	// Slow sway: shift the sampled v-window up/down a few px so the scene feels
-	// alive but never reveals the sheet edge.
+	// Continuous horizontal scroll so the panorama visibly rotates (like the
+	// slow pan of the reference menu). We draw face 1 (the richest landscape)
+	// fullscreen and slide the u-window across it with GL_REPEAT, so the scene
+	// keeps drifting in one direction and the wrap is seamless.
+	const BootTexture &scene = g_texPanorama[1];
+
 	const float srcH = 256.0f;
-	const float disp = 10.0f * (0.5f + 0.5f * (float)std::sin(t * 0.35f)); // 0..10 px
+	// Slow drift: completes a full tile every ~40s.
+	const float uScroll = (float)std::fmod(t / 40.0f, 1.0f);
 
-	for (int i = 0; i < 3; ++i)
-	{
-		const BootTexture &b = g_texPanorama[faces[i]];
-		const float leftPix = (float)(i * W) / 3.0f;
-		const float rightPix = (float)((i + 1) * W) / 3.0f;
+	glBindTexture(GL_TEXTURE_2D, scene.id);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-		glBindTexture(GL_TEXTURE_2D, b.id);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	// Vertical window: show the landscape band (roughly the lower 70% keeps the
+	// rich terrain; the sky tops off naturally).
+	const float vBot = 0.04f;
+	const float vTop = 0.82f;
 
-		// Textures are row-flipped at upload: image row 0 is at v=1. Sample the
-		// whole width; keep a little top/bottom margin so the sway never shows
-		// the clamped edge.
-		const float srcTop = 4.0f; // px from image top to keep
-		const float u0 = 0.0f, u1 = 1.0f;
-		const float vTop = ((srcH - srcTop - disp) / srcH);      // image row (srcTop+?) -> high v
-		const float vBot = (4.0f + disp) / srcH;
+	// Repeat ~1.6x across the wide screen so the landscape fills the width.
+	const float uSpan = 1.6f;
+	const float u0 = uScroll;
+	const float u1 = uScroll + uSpan;
 
-		const GLfloat verts[8] = { leftPix, 0.0f,  rightPix, 0.0f,  leftPix, (float)H,  rightPix, (float)H };
-		const GLfloat uvs[8]   = { u0, vTop,  u1, vTop,  u0, vBot,  u1, vBot };
-		glVertexPointer(2, GL_FLOAT, 0, verts);
-		glTexCoordPointer(2, GL_FLOAT, 0, uvs);
-		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
-	}
+	const GLfloat verts[8] = { 0.0f, 0.0f,  (float)W, 0.0f,  0.0f, (float)H,  (float)W, (float)H };
+	const GLfloat uvs[8]   = { u0, vTop,  u1, vTop,  u0, vBot,  u1, vBot };
+	glVertexPointer(2, GL_FLOAT, 0, verts);
+	glTexCoordPointer(2, GL_FLOAT, 0, uvs);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
 	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
 	glDisableClientState(GL_VERTEX_ARRAY);
@@ -1020,6 +1017,14 @@ bool bootManagerRun()
 	{
 		loadBootTextures();
 		computeCharWidths();
+		// Pre-create the tinted glyph textures up-front, outside the render
+		// frame. Creating GPU textures lazily mid-frame is unreliable on this
+		// panel (it left the button text invisible), so bake them here once.
+		tintedFont(0xff000000);                     // black drop shadow
+		tintedFont(mcColor(224, 224, 224));         // button label (unselected)
+		tintedFont(mcColor(255, 255, 160));         // button label (hovered/selected)
+		tintedFont(mcColor(127, 255, 127));         // waiting: green status
+		tintedFont(mcColor(255, 85, 85));           // waiting: red status
 	}
 
 	const std::string usbFound = findUsbSource();
