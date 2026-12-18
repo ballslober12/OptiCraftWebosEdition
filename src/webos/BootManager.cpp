@@ -780,19 +780,34 @@ void drawVignette()
 // FACE_ROT, under a global modelview `base = rotateX(180)*rotateX(12)*
 // rotateY(-pan*2)`, with a 120° FOV perspective and NO depth test. Faces are
 // drawn in order: back(0), right(1), left(2), front(3), bottom(4), top(5).
-// Background panorama. A 3D rotating cube is NOT used here: this panel's
-// GLES1.1 driver (Mali-T760) renders the cube faces 3/4 (device/depth views,
-// which are nearly empty sky-blue in this asset pack) as broken black
-// polygons that cover the menu text. Instead we draw a flat, stable panorama
-// strip built from the three rich landscape faces (0,1,2) side by side, using
-// GL_REPLACE + GL_LINEAR (the same path that reliably renders the 2D UI), with
-// a gentle vertical sway for life and a dark overlay for readability.
+// Background: a rotating 3D panorama cube of the six faces, ported faithfully
+// from panorama.html. It draws one unit quad (in the XY plane at z=+1) six
+// times, rotating it per face with FACE_ROT, under a global modelview
+// `base = rotateX(180)*rotateX(12)*rotateY(-pan*2)`, using a 120° FOV
+// perspective (near 0.05, far 10) and no depth test / no back-face culling.
+// The clock-face order matches the reference: back, right, left, front,
+// bottom, top. Textures are row-flipped at upload (image-top sits at v=1), so
+// the UV v-axis is inverted relative to the WebGL reference to keep sky on top.
 float g_panTimer = 0.0f;
 
 void drawPanoramaBackdrop()
 {
 	const int W = width(), H = height();
-	const float t = g_panTimer;
+	const float yaw = -g_panTimer * 2.0f;
+
+	// Projection: perspective(120°, aspect, near=0.05, far=10).
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	const float nearPlane = 0.05f, farPlane = 10.0f;
+	const float top = nearPlane * 1.73205f; // tan(120/2 °)
+	const float aspect = (float)W / (float)H;
+	const float right = top * aspect;
+	glFrustumf(-right, right, -top, top, nearPlane, farPlane);
+	glMatrixMode(GL_MODELVIEW);
+
+	// No depth test, no culling (the reference disables both; last-drawn wins).
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_CULL_FACE);
 
 	glActiveTexture(GL_TEXTURE0);
 	glClientActiveTexture(GL_TEXTURE0);
@@ -804,42 +819,53 @@ void drawPanoramaBackdrop()
 	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 	glDisableClientState(GL_COLOR_ARRAY);
 
-	// Continuous horizontal scroll so the panorama visibly rotates (like the
-	// slow pan of the reference menu). We draw face 1 (the richest landscape)
-	// fullscreen and slide the u-window across it with GL_REPEAT, so the scene
-	// keeps drifting in one direction and the wrap is seamless.
-	const BootTexture &scene = g_texPanorama[1];
-
-	const float srcH = 256.0f;
-	// Slow drift: completes a full tile every ~40s.
-	const float uScroll = (float)std::fmod(t / 40.0f, 1.0f);
-
-	glBindTexture(GL_TEXTURE_2D, scene.id);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
-	// Vertical window: show the landscape band (roughly the lower 70% keeps the
-	// rich terrain; the sky tops off naturally).
-	const float vBot = 0.04f;
-	const float vTop = 0.82f;
-
-	// Repeat ~1.6x across the wide screen so the landscape fills the width.
-	const float uSpan = 1.6f;
-	const float u0 = uScroll;
-	const float u1 = uScroll + uSpan;
-
-	const GLfloat verts[8] = { 0.0f, 0.0f,  (float)W, 0.0f,  0.0f, (float)H,  (float)W, (float)H };
-	const GLfloat uvs[8]   = { u0, vTop,  u1, vTop,  u0, vBot,  u1, vBot };
-	glVertexPointer(2, GL_FLOAT, 0, verts);
+	// A single quad, corners in the XY plane at z=+1 (same as QUAD_POS). The
+	// reference UV maps the texture corner (0,0) to this quad's (-1,-1);
+	// because textures are row-flipped we use v=1 there so the image-top is up.
+	const GLfloat verts[12] = { -1, -1, 1,   1, -1, 1,   1, 1, 1,   -1, 1, 1 };
+	const GLfloat uvs[8]    = { 0, 1,  1, 1,  1, 0,  0, 0 };
+	glVertexPointer(3, GL_FLOAT, 0, verts);
 	glTexCoordPointer(2, GL_FLOAT, 0, uvs);
-	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+
+	// Draw order: the four side walls + top/bottom exactly like the reference.
+	// Painted back-to-front-ish since there is no depth buffer; the rich
+	// landscape walls (0,1,2) are drawn last so they cover the empty-sky faces.
+	const GLfloat faceY[6] = { 0, 90, 180, -90, 0, 0 };  // rotY per face
+	const GLfloat faceX[6] = { 0, 0, 0, 0, 90, -90 };    // rotX for bottom/top
+	const int drawOrder[6] = { 4, 5, 3, 0, 1, 2 };        // bottom,top,front,then landscape
+
+	for (int i = 0; i < 6; ++i)
+	{
+		const int face = drawOrder[i];
+
+		// modelview = base * FACE_ROT(face).
+		// base = rotX(180) * rotX(12) * rotY(yaw). glRotatef post-multiplies,
+		// so apply from rightmost-first: FACE_ROT, then yaw, rotX(12), rotX(180).
+		glLoadIdentity();
+		if (faceX[face] != 0.0f) glRotatef(faceX[face], 1.0f, 0.0f, 0.0f);
+		else                     glRotatef(faceY[face], 0.0f, 1.0f, 0.0f);
+		glRotatef(yaw, 0.0f, 1.0f, 0.0f);
+		glRotatef(12.0f, 1.0f, 0.0f, 0.0f);
+		glRotatef(180.0f, 1.0f, 0.0f, 0.0f);
+
+		const BootTexture &b = g_texPanorama[face];
+		glBindTexture(GL_TEXTURE_2D, b.id);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	}
 
 	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
 	glDisableClientState(GL_VERTEX_ARRAY);
 	glDisable(GL_TEXTURE_2D);
 	glBindTexture(GL_TEXTURE_2D, 0);
+
+	// Restore 2D ortho for the rest of the frame.
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	glOrthof(0.0f, (float)W, (float)H, 0.0f, -1.0f, 1.0f);
+	glMatrixMode(GL_MODELVIEW);
+	glLoadIdentity();
 
 	// Soft dark fade so the logo/text are readable without hiding the panorama.
 	glEnable(GL_BLEND);
