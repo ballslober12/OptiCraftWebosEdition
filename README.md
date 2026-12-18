@@ -1,6 +1,9 @@
 # OptiCraft — my newest slooooooooooooooooooooop
 
-hi i tried to make minecraft for webos optimisied but no its not 12 fps on k6lp
+hi i tried to make minecraft for webos optimisied but no its not 12 fps on k6lp i mean it got good with recent build
+
+audio not implemented yet
+but more features 
 
 
 Port of **OptiCraft NetCast Edition** (OptiCraft Heritage 1.7.3) to LG **webOS**
@@ -18,8 +21,6 @@ target in the build.
 - Cross-compiles and packages cleanly with the webOS SDK toolchain
   (`arm-webos-linux-gnueabi_sdk-buildroot`, GCC 14.2).
 - `dist/com.opticraft.webos_1.7.3_arm.ipk` is produced by `webos-package`.
-- The binary was built and inspected (32-bit ARM EABI5, stripped), but **it has
-  not been run on a TV here** — no device was available in this environment.
   Expect the usual first-run bring-up: check `webos.log` if anything is off.
 
 ## What you need
