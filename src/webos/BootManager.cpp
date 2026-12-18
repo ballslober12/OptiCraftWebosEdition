@@ -561,12 +561,15 @@ void drawTexturedQuad(const BootTexture &t,
 	glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 
 	const float u0 = sx / static_cast<float>(t.w);
-	const float v0 = sy / static_cast<float>(t.h);
 	const float u1 = (sx + sw) / static_cast<float>(t.w);
-	const float v1 = (sy + sh) / static_cast<float>(t.h);
+	// Textures are row-flipped at upload, so image row 0 lives at GL v=1 and
+	// the last row at v=0. Map the source region top (image row `sy`) to the
+	// screen top: that pixel is at v=(t.h - sy)/t.h.
+	const float vTop = (t.h - sy) / static_cast<float>(t.h);
+	const float vBot = (t.h - sy - sh) / static_cast<float>(t.h);
 
 	const GLfloat verts[8] = { dx, dy,  dx + dw, dy,  dx, dy + dh,  dx + dw, dy + dh };
-	const GLfloat uvs[8]   = { u0, v0,  u1, v0,  u0, v1,  u1, v1 };
+	const GLfloat uvs[8]   = { u0, vTop,  u1, vTop,  u0, vBot,  u1, vBot };
 	glEnableClientState(GL_VERTEX_ARRAY);
 	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 	glDisableClientState(GL_COLOR_ARRAY);
