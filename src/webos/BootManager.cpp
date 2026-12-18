@@ -597,7 +597,7 @@ void computeCharWidths()
 	if (px == nullptr)
 	{
 		for (int k = 0; k < 256; ++k)
-			g_charWidth[k] = (k == 32) ? 4.0f : 8.0f;
+			g_charWidth[k] = 8.0f;
 		g_widthsReady = true;
 		return;
 	}
@@ -605,26 +605,38 @@ void computeCharWidths()
 	{
 		const int charW = std::max(1, w / 16);
 		const int charH = std::max(1, h / 16);
-		const float scaleX = static_cast<float>(w) / 128.0f;
 		const int cx = k % 16;
 		const int cy = k / 16;
-		int px2 = charW - 1;
-		for (; px2 >= 0; --px2)
+		// Rightmost inked column (0-based) within the 16px cell. Pixels are
+		// sampled in *cell pixels*; the advance matches the reference menu
+		// (maxX + 2), with space/blank glyphs using a fixed half-cell width.
+		int px2 = -1;
+		for (int lx = charW - 1; lx >= 0; --lx)
 		{
-			const int x = cx * charW + px2;
 			bool empty = true;
-			for (int py = 0; py < charH && empty; ++py)
+			for (int py = 0; py < charH; ++py)
 			{
-				const int color = px[(cy * charH + py) * w + x];
-				if (((color >> 24) & 0xff) > 16)
+				const int col = px[(cy * charH + py) * w + cx * charW + lx];
+				if (((col >> 24) & 0xff) > 16)
+				{
 					empty = false;
+					break;
+				}
 			}
 			if (!empty)
+			{
+				px2 = lx;
 				break;
+			}
 		}
+		// Advance in cell pixels: ink width + 2 (1px kerning each side). Space
+		// and blank cells get a fixed, readable half-cell gap.
+		if (px2 < 0)
+			g_charWidth[k] = 5.0f;
+		else
+			g_charWidth[k] = static_cast<float>(px2) + 2.0f;
 		if (k == 32)
-			px2 = static_cast<int>(1.5f * scaleX);
-		g_charWidth[k] = (static_cast<float>(px2) + 1.0f) / scaleX + 1.0f;
+			g_charWidth[k] = 8.0f;
 	}
 	stbi_image_free(px);
 	g_widthsReady = true;
@@ -645,11 +657,11 @@ uint32_t mcColor(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 	return (uint32_t(a) << 24) | (uint32_t(b) << 16) | (uint32_t(g) << 8) | uint32_t(r);
 }
 
-// Draw a string using the Minecraft glyph sheet. Each glyph is drawn as an
-// 8x8 cell scaled by `pixelScale` (so 1 = 8px tall) and coloured via a
-// pre-tinted copy of the sheet (GL_REPLACE ignores the vertex colour). When
-// `shadow` is true the glyphs are first drawn offset down/right in black for
-// the classic Minecraft drop shadow. Returns the total width.
+// Draw a string using the Minecraft glyph sheet. Each glyph is a 16x16 cell
+// scaled by `pixelScale` (so 1 = 16px cell) and coloured via a pre-tinted copy
+// of the sheet (GL_REPLACE ignores the vertex colour). When `shadow` is true
+// the glyphs are first drawn offset down/right in black for the classic
+// Minecraft drop shadow. Returns the total width.
 float drawMinecraftText(float x, float y, float pixelScale, const std::string &text,
                         uint32_t color, bool shadow)
 {
@@ -672,8 +684,8 @@ float drawMinecraftText(float x, float y, float pixelScale, const std::string &t
 			const int row = c / 16;
 			const float cw = charWidth(c);
 			if (c != 32)
-				drawTexturedQuad(shadowTex, col * 16.0f, row * 16.0f, 8.0f, 8.0f,
-				                 scur, y + shy, 8.0f * pixelScale, 8.0f * pixelScale);
+				drawTexturedQuad(shadowTex, col * 16.0f, row * 16.0f, 16.0f, 16.0f,
+				                 scur, y + shy, 16.0f * pixelScale, 16.0f * pixelScale);
 			scur += cw * pixelScale;
 		}
 	}
@@ -686,8 +698,8 @@ float drawMinecraftText(float x, float y, float pixelScale, const std::string &t
 		const int row = c / 16;
 		const float cw = charWidth(c);
 		if (c != 32)
-			drawTexturedQuad(textTex, col * 16.0f, row * 16.0f, 8.0f, 8.0f,
-			                 cur, y, 8.0f * pixelScale, 8.0f * pixelScale);
+			drawTexturedQuad(textTex, col * 16.0f, row * 16.0f, 16.0f, 16.0f,
+			                 cur, y, 16.0f * pixelScale, 16.0f * pixelScale);
 		cur += cw * pixelScale;
 	}
 
@@ -875,7 +887,7 @@ void drawMinecraftButton(const char *text, int cx, int cy, int butW, int butH, b
 	const float scale = 2.5f;
 	const uint32_t labelColor = hovered ? mcColor(255, 255, 160) : mcColor(224, 224, 224);
 	float labelW = minecraftTextWidth(scale, text);
-	drawMinecraftText(cx - labelW / 2, cy + (butH - 8 * scale) / 2, scale, text, labelColor, true);
+	drawMinecraftText(cx - labelW / 2, cy + (butH - 16 * scale) / 2, scale, text, labelColor, true);
 }
 
 void renderSourceSelect()
