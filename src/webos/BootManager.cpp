@@ -429,12 +429,19 @@ bool loadPngTexture(const std::string &path, BootTexture &out)
 	GLuint t = 0;
 	glGenTextures(1, &t);
 	glBindTexture(GL_TEXTURE_2D, t);
-	// The font and buttons need nearest filtering to keep the pixel look.
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	// OpenGL treats the first byte row of glTexImage2D as the BOTTOM of the
+	// texture, while stbi_load returns the top row first. Flip the rows so the
+	// texture is stored upright; then UV (0,0) = top-left of the image and the
+	// 2D UI draws it the right way round (no v-flip needed at draw time).
+	{
+		const int rowBytes = w * 4;
+		std::vector<stbi_uc> flipped(static_cast<std::size_t>(rowBytes) * h);
+		for (int y = 0; y < h; ++y)
+			std::memcpy(&flipped[static_cast<std::size_t>(y) * rowBytes],
+			            &px[static_cast<std::size_t>(h - 1 - y) * rowBytes],
+			            static_cast<std::size_t>(rowBytes));
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, flipped.data());
+	}
 	glBindTexture(GL_TEXTURE_2D, 0);
 	stbi_image_free(px);
 	out.id = t;
@@ -478,6 +485,11 @@ void drawTexturedQuad(const BootTexture &t,
                       float dx, float dy, float dw, float dh,
                       uint32_t tint = 0xffffffff)
 {
+	// Self-contained: make sure texturing is active and the right texture bound.
+	glEnable(GL_TEXTURE_2D);
+	glBindTexture(GL_TEXTURE_2D, t.id);
+	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+
 	const float u0 = sx / static_cast<float>(t.w);
 	const float v0 = sy / static_cast<float>(t.h);
 	const float u1 = (sx + sw) / static_cast<float>(t.w);
@@ -489,9 +501,8 @@ void drawTexturedQuad(const BootTexture &t,
 	const float a = ((tint >> 24) & 0xff) / 255.0f;
 
 	// GLES1 has no quads immediates: expand to a triangle strip via arrays.
-	// Texture data is uploaded with stbi's top row first; OpenGL stores that as
-	// v=0, and the game's own 2D UI renders v=0 at the top of the quad. So the
-	// source top (v0) goes to the screen-top vertex (dy), no flip.
+	// Rows were flipped at upload so (v0 = image top) maps to the top of the
+	// quad. Source top (v0) -> screen-top (dy).
 	const GLfloat verts[8] = { dx, dy,  dx + dw, dy,  dx, dy + dh,  dx + dw, dy + dh };
 	const GLfloat uvs[8]   = { u0, v0,  u1, v0,  u0, v1,  u1, v1 };
 	glEnableClientState(GL_VERTEX_ARRAY);
@@ -562,6 +573,12 @@ float charWidth(int c)
 	if (c < 0 || c > 255)
 		c = '?';
 	return g_charWidth[c];
+}
+
+// Pack RGBA into our 0xAABBGGRR layout (least-significant byte = R).
+uint32_t mcColor(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255)
+{
+	return (uint32_t(a) << 24) | (uint32_t(b) << 16) | (uint32_t(g) << 8) | uint32_t(r);
 }
 
 // Draw a string using the Minecraft glyph sheet. Each glyph is drawn as an
@@ -758,7 +775,7 @@ void drawLogo(int screenY)
 	// mclogo.png: the stone MINECRAFT wordmark spans the top rows of the 256px
 	// sheet, split into "MINEC" (x0..155, y0..44) and "RAFT" (x0..119, y45..89).
 	// Scale as one block so the two halves sit flush, like the reference menu.
-	const float scale = 1.8f;
+	const float scale = 2.0f;
 	const float totalW = 274.0f * scale, totalH = 44.0f * scale;
 	const float dx = W / 2.0f - totalW / 2.0f;
 	glEnable(GL_BLEND);
@@ -787,8 +804,8 @@ void drawMinecraftButton(const char *text, int cx, int cy, int butW, int butH, b
 	glDisable(GL_BLEND);
 
 	// Label: yellow when hovered/selected, grey otherwise (matches reference).
-	const float scale = 1.5f;
-	const uint32_t labelColor = hovered ? 0xffffa0ff : 0xe0e0e0ff;
+	const float scale = 2.5f;
+	const uint32_t labelColor = hovered ? mcColor(255, 255, 160) : mcColor(224, 224, 224);
 	float labelW = minecraftTextWidth(scale, text);
 	drawMinecraftText(cx - labelW / 2, cy + (butH - 8 * scale) / 2, scale, text, labelColor, true);
 }
@@ -802,16 +819,16 @@ void renderSourceSelect()
 	const int logoY = std::max(30, H / 8);
 	drawLogo(logoY);
 
-	const int butW = 640, butH = 60;
+	const int butW = 680, butH = 72;
 	const int cx = W / 2;
-	const int y0 = std::max(logoY + 240, H / 2 - 30);
+	const int y0 = std::max(logoY + 250, H / 2 - 20);
 	drawMinecraftButton("Internal  (app directory)", cx, y0, butW, butH, g_sel == 0);
 	drawMinecraftButton(g_usbDetected ? "USB  (/tmp/usb/s*) - ready" : "USB  (/tmp/usb/s*) - no drive",
-	                    cx, y0 + butH + 20, butW, butH, g_sel == 1);
+	                    cx, y0 + butH + 24, butW, butH, g_sel == 1);
 
-	const float hintY = y0 + butH * 2 + 90;
-	drawMinecraftText(cx - minecraftTextWidth(1.0f, "A / X : confirm    left/right : move    B / Start : quit") / 2,
-	                  hintY, 1.0f, "A / X : confirm    left/right : move    B / Start : quit", 0xffffffff, true);
+	const float hintY = y0 + butH * 2 + 110;
+	drawMinecraftText(cx - minecraftTextWidth(1.6f, "A / X : confirm    left/right : move    B / Start : quit") / 2,
+	                  hintY, 1.6f, "A / X : confirm    left/right : move    B / Start : quit", 0xffffffff, true);
 }
 
 void renderWaiting()
@@ -824,30 +841,30 @@ void renderWaiting()
 	drawLogo(logoY);
 
 	const bool have = fileExists(sourcePakPath(g_sourceDir));
-	const float y1 = logoY + 220;
-	drawMinecraftText(W / 2 - minecraftTextWidth(1.5f, "waiting for an assets.pak") / 2,
-	                  y1, 1.5f, "waiting for an assets.pak", 0xffffffff, true);
+	const float y1 = logoY + 240;
+	drawMinecraftText(W / 2 - minecraftTextWidth(3.0f, "waiting for an assets.pak") / 2,
+	                  y1, 3.0f, "waiting for an assets.pak", 0xffffffff, true);
 	const std::string st = have ? "assets.pak present - press Restart" : "assets.pak missing";
-	drawMinecraftText(W / 2 - minecraftTextWidth(1.2f, st) / 2,
-	                  y1 + 40, 1.2f, st, have ? 0xff7fff7f : 0xffff5555, true);
+	drawMinecraftText(W / 2 - minecraftTextWidth(2.0f, st) / 2,
+	                  y1 + 60, 2.0f, st, have ? mcColor(127, 255, 127) : mcColor(255, 85, 85), true);
 
 	if (g_server.port > 0)
 	{
 		char url[160];
 		snprintf(url, sizeof(url), "http://<tv-ip>:%d   (upload assets.pak)", g_server.port);
-		drawMinecraftText(W / 2 - minecraftTextWidth(1.0f, url) / 2,
-		                  y1 + 76, 1.0f, url, 0xffcccccc, true);
+		drawMinecraftText(W / 2 - minecraftTextWidth(1.6f, url) / 2,
+		                  y1 + 120, 1.6f, url, 0xffeeeeee, true);
 	}
 
-	const int butW = 300, butH = 60;
+	const int butW = 340, butH = 72;
 	const int cx = W / 2;
-	const int yb = y1 + 150;
-	drawMinecraftButton("Restart", cx - 170, yb, butW, butH, g_sel == 0);
-	drawMinecraftButton("Quit", cx + 170, yb, butW, butH, g_sel == 1);
+	const int yb = y1 + 220;
+	drawMinecraftButton("Restart", cx - 190, yb, butW, butH, g_sel == 0);
+	drawMinecraftButton("Quit", cx + 190, yb, butW, butH, g_sel == 1);
 
-	const float hintY = yb + butH + 50;
-	drawMinecraftText(cx - minecraftTextWidth(1.0f, "A / X : select    left/right : move    B / Start : quit") / 2,
-	                  hintY, 1.0f, "A / X : select    left/right : move    B / Start : quit", 0xffffffff, true);
+	const float hintY = yb + butH + 60;
+	drawMinecraftText(cx - minecraftTextWidth(1.6f, "A / X : select    left/right : move    B / Start : quit") / 2,
+	                  hintY, 1.6f, "A / X : select    left/right : move    B / Start : quit", 0xffffffff, true);
 }
 
 // ---------------------------------------------------------------------------
