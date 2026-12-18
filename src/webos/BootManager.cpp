@@ -485,7 +485,11 @@ void drawTexturedQuad(const BootTexture &t,
                       float dx, float dy, float dw, float dh,
                       uint32_t tint = 0xffffffff)
 {
-	// Self-contained: make sure texturing is active and the right texture bound.
+	// Self-contained: make sure texturing is active on unit 0, the right
+	// texture is bound and the client arrays point at it. Explicitly selecting
+	// unit 0 mirrors scalePresent(), which is what actually renders on the TV.
+	glActiveTexture(GL_TEXTURE0);
+	glClientActiveTexture(GL_TEXTURE0);
 	glEnable(GL_TEXTURE_2D);
 	glBindTexture(GL_TEXTURE_2D, t.id);
 	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
@@ -695,23 +699,30 @@ void drawPanoramaBackdrop()
 {
 	const int W = width(), H = height();
 
-	// Perspective projection for the cube (GLES1.1 has glFrustumf).
+	// Perspective projection for the cube (GLES1.1 has glFrustumf). The camera
+	// sits at the origin INSIDE the cube (like a skybox), with a very small near
+	// plane so the four walls, floor and ceiling at z=+/-1 surround the screen.
 	glMatrixMode(GL_PROJECTION);
 	glLoadIdentity();
-	const float nearPlane = 1.0f, farPlane = 5.0f;
-	const float top = nearPlane * 0.767327f; // tan(37.5 deg) *tuned for a ~75 deg FOV
+	const float nearPlane = 0.05f, farPlane = 10.0f;
+	const float top = nearPlane * 1.73205f; // tan(120/2) -> wide FOV fills the screen
 	const float aspect = (float)W / (float)H;
 	const float right = top * aspect;
 	glFrustumf(-right, right, -top, top, nearPlane, farPlane);
 	glMatrixMode(GL_MODELVIEW);
 	glLoadIdentity();
-	glTranslatef(0.0f, 0.0f, -3.0f);
 	// Slow auto-rotation like the original title screen: a fixed slight pitch
 	// (tilt) plus a constant slow yaw. glRotatef post-multiplies, so apply the
 	// pitch first, then the yaw.
 	const float t = g_panTimer;
 	glRotatef(12.0f, 1.0f, 0.0f, 0.0f);
 	glRotatef(-t * 24.0f, 0.0f, 1.0f, 0.0f);
+
+	// Depth test so the cube faces occlude correctly (camera is inside the
+	// cube; without it the last-drawn, physically-behind wall would win).
+	glEnable(GL_DEPTH_TEST);
+	glDepthFunc(GL_LEQUAL);
+	glClear(GL_DEPTH_BUFFER_BIT);
 
 	glEnable(GL_TEXTURE_2D);
 	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
@@ -752,6 +763,7 @@ void drawPanoramaBackdrop()
 	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
 	glDisableClientState(GL_VERTEX_ARRAY);
 	glDisable(GL_TEXTURE_2D);
+	glDisable(GL_DEPTH_TEST);
 	glBindTexture(GL_TEXTURE_2D, 0);
 
 	// Restore 2D ortho for the rest of the frame.
