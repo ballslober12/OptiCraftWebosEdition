@@ -1010,11 +1010,9 @@ void renderWaiting()
 	uint32_t stColor = 0xffffffff; // white
 	if (upState == 1)
 	{
-		// Receiving: tell the user to wait, with a rough percentage.
-		const long tot = g_server.uploadTotal.load();
-		const long got = g_server.uploadBytes.load();
-		const int pct = (tot > 0) ? (int)((got * 100) / tot) : 0;
-		st = "uploading... wait " + std::to_string(pct) + "%";
+		// Receiving: tell the user to wait (no percentage; it rendered buggy on
+		// the webOS font).
+		st = "uploading... wait";
 		stColor = mcColor(255, 255, 160); // yellow
 	}
 	else if (upState == 2)
@@ -1139,7 +1137,30 @@ bool bootManagerRun()
 	const std::string usbFound = findUsbSource();
 	g_usbDetected = usbFound.empty() ? 0 : 1;
 
+	// Auto-detect an existing assets.pak: if it is already there (in the app
+	// directory or on USB) load the game straight away. If not, show the
+	// splash/waiting screen (the HTTP upload server starts in the loop below).
+	if (fileExists(sourcePakPath(exeDir())))
+	{
+		g_sourceDir = exeDir();
+		g_sourceIsUsb = false;
+		log("boot: assets.pak found in %s, starting game", g_sourceDir.c_str());
+		return true;
+	}
+	if (!usbFound.empty() && fileExists(sourcePakPath(usbFound)))
+	{
+		g_sourceDir = usbFound;
+		g_sourceIsUsb = true;
+		log("boot: assets.pak found on USB (%s), starting game", g_sourceDir.c_str());
+		return true;
+	}
+	g_sourceDir = exeDir();
+	g_sourceIsUsb = false;
+	g_phase = Phase::Waiting; // splash/waiting screen (upload assets.pak)
+
 	bool started = false;
+	bool autoStartArmed = false;
+	Uint32 doneAt = 0;
 	while (!g_quit)
 	{
 		pollBootInput();
@@ -1193,6 +1214,24 @@ bool bootManagerRun()
 		else if (!needHttp && g_server.listenFd >= 0)
 		{
 			g_server.stop();
+		}
+
+		// Auto-load: as soon as an assets.pak is detected in the chosen source
+		// (e.g. just uploaded through the web page), start the game. Keep the
+		// "Done!" message visible for a moment first.
+		if (g_phase == Phase::Waiting && fileExists(sourcePakPath(g_sourceDir)))
+		{
+			if (!autoStartArmed)
+			{
+				autoStartArmed = true;
+				doneAt = SDL_GetTicks();
+				g_server.stop();
+			}
+			else if (SDL_GetTicks() - doneAt >= 1500)
+			{
+				started = true;
+				break;
+			}
 		}
 
 		screenClear();
