@@ -581,12 +581,15 @@ void drawTexturedQuad(const BootTexture &t,
 }
 
 // ---------------------------------------------------------------------------
-// Minecraft-style bitmap font (from glyph_00.png, 16x16 grid of 8px glyphs).
-// charWidth[k] is computed from the glyph's rightmost non-empty column, the
-// same way FontRenderer does it.
+// Minecraft-style bitmap font (from glyph_00.png, 16x16 grid of 16px cells).
+// Per glyph we keep its ink bounding box (left, top, right, bottom) in cell
+// pixels so we can crop to the actual drawn pixels (the glyphs are not square
+// in the sheet -- most ink sits in the upper part of the 16px cell). The
+// advance uses the rightmost ink column, like the reference menu.
 // ---------------------------------------------------------------------------
-float g_charWidth[256];
-bool  g_widthsReady = false;
+float     g_charWidth[256];
+int       g_glyphBox[256][4]; // l,t,r,b in cell pixels (b exclusive)
+bool      g_widthsReady = false;
 
 void computeCharWidths()
 {
@@ -597,7 +600,11 @@ void computeCharWidths()
 	if (px == nullptr)
 	{
 		for (int k = 0; k < 256; ++k)
+		{
 			g_charWidth[k] = 8.0f;
+			g_glyphBox[k][0] = 0; g_glyphBox[k][1] = 0;
+			g_glyphBox[k][2] = 8; g_glyphBox[k][3] = 8;
+		}
 		g_widthsReady = true;
 		return;
 	}
@@ -607,34 +614,38 @@ void computeCharWidths()
 		const int charH = std::max(1, h / 16);
 		const int cx = k % 16;
 		const int cy = k / 16;
-		// Rightmost inked column (0-based) within the 16px cell. Pixels are
-		// sampled in *cell pixels*; the advance matches the reference menu
-		// (maxX + 2), with space/blank glyphs using a fixed half-cell width.
-		int px2 = -1;
-		for (int lx = charW - 1; lx >= 0; --lx)
+		const int base = cy * charH * w + cx * charW; // origin of the cell in px
+
+		// Ink bounding box within the cell.
+		int l = charW, t = charH, r = -1, b = -1;
+		for (int py = 0; py < charH; ++py)
 		{
-			bool empty = true;
-			for (int py = 0; py < charH; ++py)
+			for (int lx = 0; lx < charW; ++lx)
 			{
-				const int col = px[(cy * charH + py) * w + cx * charW + lx];
+				const int col = px[base + py * w + lx];
 				if (((col >> 24) & 0xff) > 16)
 				{
-					empty = false;
-					break;
+					if (lx < l) l = lx;
+					if (lx > r) r = lx;
+					if (py < t) t = py;
+					if (py > b) b = py;
 				}
 			}
-			if (!empty)
-			{
-				px2 = lx;
-				break;
-			}
 		}
-		// Advance in cell pixels: ink width + 2 (1px kerning each side). Space
-		// and blank cells get a fixed, readable half-cell gap.
-		if (px2 < 0)
+
+		if (r < 0) // blank glyph
+		{
+			l = charW / 2 - 1; t = 0; r = charW / 2 + 1; b = charH;
 			g_charWidth[k] = 5.0f;
+		}
 		else
-			g_charWidth[k] = static_cast<float>(px2) + 2.0f;
+		{
+			g_charWidth[k] = static_cast<float>(r - l + 1) + 2.0f; // ink width + 2px
+		}
+		g_glyphBox[k][0] = l;
+		g_glyphBox[k][1] = t;
+		g_glyphBox[k][2] = r + 1; // exclusive
+		g_glyphBox[k][3] = b + 1; // exclusive
 		if (k == 32)
 			g_charWidth[k] = 8.0f;
 	}
@@ -684,8 +695,13 @@ float drawMinecraftText(float x, float y, float pixelScale, const std::string &t
 			const int row = c / 16;
 			const float cw = charWidth(c);
 			if (c != 32)
-				drawTexturedQuad(shadowTex, col * 16.0f, row * 16.0f, 16.0f, 16.0f,
-				                 scur, y + shy, 16.0f * pixelScale, 16.0f * pixelScale);
+			{
+				const int l = g_glyphBox[c][0], t = g_glyphBox[c][1];
+				const float bw = (float)(g_glyphBox[c][2] - l);
+				const float bh = (float)(g_glyphBox[c][3] - t);
+				drawTexturedQuad(shadowTex, col * 16.0f + l, row * 16.0f + t, bw, bh,
+				                 scur, y + shy + t * pixelScale, bw * pixelScale, bh * pixelScale);
+			}
 			scur += cw * pixelScale;
 		}
 	}
@@ -698,8 +714,13 @@ float drawMinecraftText(float x, float y, float pixelScale, const std::string &t
 		const int row = c / 16;
 		const float cw = charWidth(c);
 		if (c != 32)
-			drawTexturedQuad(textTex, col * 16.0f, row * 16.0f, 16.0f, 16.0f,
-			                 cur, y, 16.0f * pixelScale, 16.0f * pixelScale);
+		{
+			const int l = g_glyphBox[c][0], t = g_glyphBox[c][1];
+			const float bw = (float)(g_glyphBox[c][2] - l);
+			const float bh = (float)(g_glyphBox[c][3] - t);
+			drawTexturedQuad(textTex, col * 16.0f + l, row * 16.0f + t, bw, bh,
+			                 cur, y + t * pixelScale, bw * pixelScale, bh * pixelScale);
+		}
 		cur += cw * pixelScale;
 	}
 
@@ -754,37 +775,44 @@ void drawVignette()
 	glDisable(GL_BLEND);
 }
 
-// Render a slowly rotating textured panorama cube, like the original title
-// screen. This mirrors panorama.html: the camera sits inside a unit cube and
-// each of the 6 panorama faces is drawn as a textured quad with GL_REPLACE
-// (no per-vertex tint -- that was the old, broken path). A slow auto-rotation
-// (fixed pitch + constant yaw) makes it feel alive.
+// Render the rotating panorama cube exactly like panorama.html. The reference
+// draws one quad (in the XY plane at z=+1) six times, rotating it per face with
+// FACE_ROT, under a global modelview `base = rotateX(180)*rotateX(12)*
+// rotateY(-pan*2)`, with a 120° FOV perspective and NO depth test. Faces are
+// drawn in order: back(0), right(1), left(2), front(3), bottom(4), top(5).
+// Our textures are row-flipped at upload (image-top ends at v=1), so we invert
+// the reference's (unflipped) UV v to keep the same screen orientation.
 float g_panTimer = 0.0f;
+
+namespace
+{
+void rotFace(GLfloat degX, GLfloat degY)
+{
+	// Applies a per-face FACE_ROT rotation (post-multiplication, rightmost =>
+	// applied to the vertex first). FACE_ROT is a pure X or pure Y rotation.
+	if (degX != 0.0f) glRotatef(degX, 1.0f, 0.0f, 0.0f);
+	if (degY != 0.0f) glRotatef(degY, 0.0f, 1.0f, 0.0f);
+}
+}
 
 void drawPanoramaBackdrop()
 {
 	const int W = width(), H = height();
-	const float t = g_panTimer;
+	const float yaw = -g_panTimer * 2.0f;
 
-	// Wide perspective: camera at origin, near plane just in front so the cube
-	// walls at z=±1 fill the whole viewport (like the reference's wide FOV).
+	// Projection: perspective(120°, aspect, near=0.05, far=10) equivalent.
 	glMatrixMode(GL_PROJECTION);
 	glLoadIdentity();
-	const float nearPlane = 0.1f, farPlane = 10.0f;
-	const float top = nearPlane * 1.35f;      // ~108° vertical FOV -> walls fill screen
+	const float nearPlane = 0.05f, farPlane = 10.0f;
+	const float top = nearPlane * 1.73205f; // tan(120/2 °)
 	const float aspect = (float)W / (float)H;
 	const float right = top * aspect;
 	glFrustumf(-right, right, -top, top, nearPlane, farPlane);
 	glMatrixMode(GL_MODELVIEW);
-	glLoadIdentity();
-	// Same slow rotation as the reference: slight fixed pitch + steady yaw.
-	glRotatef(11.0f, 1.0f, 0.0f, 0.0f);
-	glRotatef(t * 20.0f, 0.0f, 1.0f, 0.0f);
 
-	glEnable(GL_DEPTH_TEST);
-	glDepthFunc(GL_LEQUAL);
-	glDepthMask(GL_TRUE);
-	glClear(GL_DEPTH_BUFFER_BIT);
+	// No depth test and no face culling (reference disables both).
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_CULL_FACE);
 
 	glActiveTexture(GL_TEXTURE0);
 	glClientActiveTexture(GL_TEXTURE0);
@@ -795,36 +823,41 @@ void drawPanoramaBackdrop()
 	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 	glDisableClientState(GL_COLOR_ARRAY);
 
-	// Cube half-size.
-	const float s = 1.0f;
+	// Single quad, corners in XY at z=+1. UVs are v-inverted relative to the
+	// WebGL reference because our textures are row-flipped at upload.
+	// Reference UV [0,0,1,0,1,1,0,1] over corners (-1,-1),(1,-1),(1,1),(-1,1)
+	// becomes [0,1, 1,1, 1,0, 0,0] to keep image-top at the top on screen.
+	const GLfloat verts[12] = { -1,-1,1,   1,-1,1,   1,1,1,   -1,1,1 };
+	const GLfloat uvs[8]    = { 0,1,  1,1,  1,0,  0,0 };
+	glVertexPointer(3, GL_FLOAT, 0, verts);
+	glTexCoordPointer(2, GL_FLOAT, 0, uvs);
 
-	// Each face: texture index and 3D vertices (x,y,z) for a triangle strip of
-	// 4 corners, wound so that when the camera looks at the face from inside we
-	// see the exterior. UVs are 0..1 with v=0 at the geometric TOP (image top).
-	// Face order matches the reference: back, right, left, front, bottom, top.
-	struct CubeFace { int tex; GLfloat v[12]; GLfloat uv[8]; };
-	const CubeFace faces[6] = {
-		// back   (-z)
-		{0, {-s,-s,-s,  s,-s,-s,  -s, s,-s,  s, s,-s}, {0,0, 1,0, 0,1, 1,1}},
-		// right  (+x)
-		{1, { s,-s, s,  s,-s,-s,  s, s, s,  s, s,-s}, {0,0, 1,0, 0,1, 1,1}},
-		// left   (-x)
-		{2, {-s,-s,-s,  -s,-s, s,  -s, s,-s,  -s, s, s}, {0,0, 1,0, 0,1, 1,1}},
-		// front  (+z)
-		{3, { s,-s,-s,  -s,-s,-s,  s, s,-s,  -s, s,-s}, {0,0, 1,0, 0,1, 1,1}},
-		// bottom (-y)
-		{4, {-s,-s, s,  s,-s, s,  -s,-s,-s,  s,-s,-s}, {0,0, 1,0, 0,1, 1,1}},
-		// top    (+y)
-		{5, {-s, s,-s,  s, s,-s,  -s, s, s,  s, s, s}, {0,0, 1,0, 0,1, 1,1}},
+	// FACE_ROT (degX, degY): identity, rotY90, rotY180, rotY-90, rotX90, rotX-90
+	const GLfloat faceRot[6][2] = {
+		{ 0,   0 }, // back
+		{ 0,  90 }, // right
+		{ 0, 180 }, // left
+		{ 0, -90 }, // front
+		{ 90,  0 }, // bottom
+		{-90,  0 }, // top
 	};
 
-	for (const CubeFace &f : faces)
+	for (int face = 0; face < 6; ++face)
 	{
-		glBindTexture(GL_TEXTURE_2D, g_texPanorama[f.tex].id);
+		// modelview = base * FACE_ROT(face).
+		// base = rotateX(180) * rotateX(12) * rotateY(yaw).
+		// glRotatef post-multiplies, so call from rightmost-first:
+		// FACE_ROT, then yaw, then rotX(12), then rotX(180).
+		glLoadIdentity();
+		rotFace(faceRot[face][0], faceRot[face][1]);
+		glRotatef(yaw, 0.0f, 1.0f, 0.0f);
+		glRotatef(12.0f, 1.0f, 0.0f, 0.0f);
+		glRotatef(180.0f, 1.0f, 0.0f, 0.0f);
+
+		const BootTexture &b = g_texPanorama[face];
+		glBindTexture(GL_TEXTURE_2D, b.id);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		glVertexPointer(3, GL_FLOAT, 0, f.v);
-		glTexCoordPointer(2, GL_FLOAT, 0, f.uv);
 		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 	}
 
@@ -832,7 +865,6 @@ void drawPanoramaBackdrop()
 	glDisableClientState(GL_VERTEX_ARRAY);
 	glDisable(GL_TEXTURE_2D);
 	glBindTexture(GL_TEXTURE_2D, 0);
-	glDisable(GL_DEPTH_TEST);
 
 	// Restore 2D ortho for the rest of the frame.
 	glMatrixMode(GL_PROJECTION);
@@ -887,7 +919,7 @@ void drawMinecraftButton(const char *text, int cx, int cy, int butW, int butH, b
 	const float scale = 2.5f;
 	const uint32_t labelColor = hovered ? mcColor(255, 255, 160) : mcColor(224, 224, 224);
 	float labelW = minecraftTextWidth(scale, text);
-	drawMinecraftText(cx - labelW / 2, cy + (butH - 16 * scale) / 2, scale, text, labelColor, true);
+	drawMinecraftText(cx - labelW / 2, cy + (butH - 11.0f * scale) / 2, scale, text, labelColor, true);
 }
 
 void renderSourceSelect()
