@@ -26,9 +26,12 @@
 
 #include <GLES/gl.h>
 
+#include "stb_image.h"
+
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <cmath>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -54,142 +57,6 @@ namespace webos
 
 namespace
 {
-
-// ---------------------------------------------------------------------------
-// 5x7 bitmap font (ASCII 32..126). Each glyph is 7 lines of 5 bits.
-// ---------------------------------------------------------------------------
-const uint8_t kFont[][7] = {
-	{0x00,0x00,0x00,0x00,0x00,0x00,0x00}, {0x04,0x04,0x04,0x04,0x04,0x00,0x04},
-	{0x0A,0x0A,0x0A,0x00,0x00,0x00,0x00}, {0x0A,0x0A,0x1F,0x0A,0x1F,0x0A,0x0A},
-	{0x04,0x0E,0x14,0x0E,0x05,0x0E,0x04}, {0x13,0x15,0x0A,0x04,0x0A,0x15,0x19},
-	{0x0C,0x12,0x14,0x08,0x15,0x12,0x0D}, {0x0C,0x04,0x08,0x00,0x00,0x00,0x00},
-	{0x04,0x08,0x10,0x10,0x10,0x08,0x04}, {0x04,0x02,0x01,0x01,0x01,0x02,0x04},
-	{0x00,0x04,0x15,0x0E,0x15,0x04,0x00}, {0x00,0x04,0x04,0x1F,0x04,0x04,0x00},
-	{0x00,0x00,0x00,0x00,0x00,0x04,0x08}, {0x00,0x00,0x00,0x1F,0x00,0x00,0x00},
-	{0x00,0x00,0x00,0x00,0x00,0x00,0x04}, {0x01,0x02,0x04,0x08,0x10,0x20,0x40},
-	{0x0E,0x11,0x13,0x15,0x19,0x11,0x0E}, {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E},
-	{0x0E,0x11,0x01,0x02,0x04,0x08,0x1F}, {0x0E,0x11,0x01,0x06,0x01,0x11,0x0E},
-	{0x02,0x06,0x0A,0x12,0x1F,0x02,0x02}, {0x1F,0x10,0x10,0x1E,0x01,0x01,0x1E},
-	{0x06,0x08,0x10,0x1E,0x11,0x11,0x0E}, {0x1F,0x01,0x02,0x04,0x08,0x08,0x08},
-	{0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E}, {0x0E,0x11,0x11,0x0F,0x01,0x01,0x0E},
-	{0x00,0x04,0x00,0x00,0x00,0x04,0x00}, {0x00,0x04,0x00,0x00,0x00,0x04,0x08},
-	{0x02,0x04,0x08,0x10,0x08,0x04,0x02}, {0x00,0x00,0x1F,0x00,0x1F,0x00,0x00},
-	{0x08,0x04,0x02,0x01,0x02,0x04,0x08}, {0x0E,0x11,0x01,0x02,0x04,0x00,0x04},
-	{0x0E,0x11,0x17,0x15,0x15,0x08,0x06}, {0x04,0x0A,0x11,0x11,0x1F,0x11,0x11},
-	{0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E}, {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E},
-	{0x1C,0x12,0x11,0x11,0x11,0x12,0x1C}, {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F},
-	{0x1F,0x10,0x10,0x1E,0x10,0x10,0x10}, {0x0E,0x11,0x10,0x17,0x11,0x11,0x0F},
-	{0x11,0x11,0x11,0x1F,0x11,0x11,0x11}, {0x0E,0x04,0x04,0x04,0x04,0x04,0x0E},
-	{0x01,0x01,0x01,0x01,0x11,0x11,0x0E}, {0x11,0x12,0x14,0x18,0x14,0x12,0x11},
-	{0x10,0x10,0x10,0x10,0x10,0x10,0x1F}, {0x11,0x1B,0x15,0x15,0x11,0x11,0x11},
-	{0x11,0x11,0x19,0x15,0x13,0x11,0x11}, {0x0E,0x11,0x11,0x11,0x11,0x11,0x0E},
-	{0x1E,0x11,0x11,0x1E,0x10,0x10,0x10}, {0x0E,0x11,0x11,0x11,0x15,0x12,0x0D},
-	{0x1E,0x11,0x11,0x1E,0x14,0x12,0x11}, {0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E},
-	{0x1F,0x04,0x04,0x04,0x04,0x04,0x04}, {0x11,0x11,0x11,0x11,0x11,0x11,0x0E},
-	{0x11,0x11,0x11,0x11,0x11,0x0A,0x04}, {0x11,0x11,0x11,0x15,0x15,0x15,0x0A},
-	{0x11,0x11,0x0A,0x04,0x0A,0x11,0x11}, {0x11,0x11,0x11,0x0A,0x04,0x04,0x04},
-	{0x1F,0x01,0x02,0x04,0x08,0x10,0x1F}, {0x0E,0x08,0x08,0x08,0x08,0x08,0x0E},
-	{0x10,0x08,0x04,0x02,0x01,0x00,0x00}, {0x0E,0x02,0x02,0x02,0x02,0x02,0x0E},
-	{0x00,0x04,0x0A,0x11,0x00,0x00,0x00}, {0x00,0x00,0x00,0x00,0x00,0x00,0x1F},
-	{0x08,0x04,0x02,0x00,0x00,0x00,0x00}, {0x00,0x00,0x0E,0x01,0x0F,0x11,0x0F},
-	{0x10,0x10,0x1E,0x11,0x11,0x11,0x1E}, {0x00,0x00,0x0F,0x10,0x10,0x10,0x0F},
-	{0x01,0x01,0x0F,0x11,0x11,0x11,0x0F}, {0x00,0x00,0x0E,0x11,0x1F,0x10,0x0E},
-	{0x03,0x04,0x04,0x1E,0x04,0x04,0x04}, {0x00,0x0F,0x11,0x11,0x11,0x0F,0x01},
-	{0x10,0x10,0x1E,0x11,0x11,0x11,0x11}, {0x04,0x00,0x0C,0x04,0x04,0x04,0x0E},
-	{0x02,0x00,0x06,0x02,0x02,0x12,0x0C}, {0x10,0x10,0x12,0x14,0x18,0x14,0x12},
-	{0x0C,0x04,0x04,0x04,0x04,0x04,0x0E}, {0x00,0x00,0x1A,0x15,0x15,0x15,0x11},
-	{0x00,0x00,0x1E,0x11,0x11,0x11,0x11}, {0x00,0x00,0x0E,0x11,0x11,0x11,0x0E},
-	{0x00,0x1E,0x11,0x11,0x11,0x1E,0x10}, {0x00,0x0F,0x11,0x11,0x11,0x0F,0x01},
-	{0x00,0x00,0x16,0x19,0x10,0x10,0x10}, {0x00,0x00,0x0F,0x10,0x0E,0x01,0x1E},
-	{0x04,0x04,0x1E,0x04,0x04,0x04,0x03}, {0x00,0x00,0x11,0x11,0x11,0x13,0x0D},
-	{0x00,0x00,0x11,0x11,0x11,0x0A,0x04}, {0x00,0x00,0x11,0x15,0x15,0x15,0x0A},
-	{0x00,0x00,0x11,0x0A,0x04,0x0A,0x11}, {0x00,0x11,0x11,0x11,0x0F,0x01,0x0E},
-	{0x00,0x00,0x1F,0x02,0x04,0x08,0x1F}, {0x02,0x04,0x04,0x08,0x04,0x04,0x02},
-	{0x04,0x04,0x04,0x04,0x04,0x04,0x04}, {0x08,0x04,0x04,0x02,0x04,0x04,0x08},
-	{0x00,0x00,0x00,0x00,0x00,0x00,0x00},
-};
-
-constexpr int kGlyphW = 5;
-constexpr int kGlyphH = 7;
-// Integer text scale so the 5x7 font is legible on a 1080p TV screen.
-constexpr int kTextScale = 3;
-
-void drawChar(int x, int y, uint8_t c, uint32_t color)
-{
-	c = (c < 32 || c > 126) ? '?' : c;
-	const uint8_t *g = kFont[c - 32];
-	const float r = ((color >> 16) & 0xff) / 255.0f;
-	const float g2 = ((color >> 8) & 0xff) / 255.0f;
-	const float b = (color & 0xff) / 255.0f;
-
-	// GLES 1.x has no immediate mode: collect quads into a tight triangle list.
-	// Each glyph pixel is drawn as a kTextScale x kTextScale quad.
-	static constexpr int kMaxPx = kGlyphW * kGlyphH; // 35
-	GLfloat verts[6 * 2 * kMaxPx];
-	GLubyte cols[6 * 4 * kMaxPx];
-	int vn = 0;
-
-	auto quad = [&](float x0, float y0, float x1, float y1)
-	{
-		const float vx[12] = { x0, y0,  x1, y0,  x0, y1,  x0, y1,  x1, y0,  x1, y1 };
-		for (int i = 0; i < 6; ++i)
-		{
-			const int k = vn * 2;
-			verts[k] = vx[i * 2];
-			verts[k + 1] = vx[i * 2 + 1];
-			const int ck = vn * 4;
-			cols[ck] = (GLubyte)(r * 255.0f);
-			cols[ck + 1] = (GLubyte)(g2 * 255.0f);
-			cols[ck + 2] = (GLubyte)(b * 255.0f);
-			cols[ck + 3] = 255;
-			++vn;
-		}
-	};
-
-	for (int row = 0; row < kGlyphH; ++row)
-	{
-		const uint8_t bits = g[row];
-		for (int col = 0; col < kGlyphW; ++col)
-		{
-			if (!(bits & (1u << (4 - col))))
-				continue;
-			const float px = static_cast<float>(x + col * kTextScale);
-			const float py = static_cast<float>(y + row * kTextScale);
-			quad(px, py, px + static_cast<float>(kTextScale), py + static_cast<float>(kTextScale));
-		}
-	}
-
-	if (vn == 0)
-		return;
-	glEnableClientState(GL_VERTEX_ARRAY);
-	glEnableClientState(GL_COLOR_ARRAY);
-	glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-	glVertexPointer(2, GL_FLOAT, 0, verts);
-	glColorPointer(4, GL_UNSIGNED_BYTE, 0, cols);
-	glDrawArrays(GL_TRIANGLES, 0, vn);
-	glDisableClientState(GL_COLOR_ARRAY);
-	glDisableClientState(GL_VERTEX_ARRAY);
-}
-
-int textWidth(const std::string &s)
-{
-	return static_cast<int>(s.size()) * (kGlyphW + 1) * kTextScale;
-}
-
-void drawText(int x, int y, const char *fmt, ...)
-{
-	char buf[512];
-	va_list ap;
-	va_start(ap, fmt);
-	vsnprintf(buf, sizeof(buf), fmt, ap);
-	va_end(ap);
-	int cx = x + (kTextScale / 2); // small leading pad so glyphs have breathing room
-	for (const char *p = buf; *p; ++p)
-	{
-		drawChar(cx, y, static_cast<uint8_t>(*p), 0xffffff);
-		cx += (kGlyphW + 1) * kTextScale;
-	}
-}
 
 void fillRect(int x0, int y0, int x1, int y1, uint32_t color)
 {
@@ -534,7 +401,210 @@ private:
 HttpServer g_server;
 
 // ---------------------------------------------------------------------------
-// Drawing
+// Textures (loaded from the bootassets folder bundled with the app)
+// ---------------------------------------------------------------------------
+struct BootTexture
+{
+	GLuint id = 0;
+	int w = 0;
+	int h = 0;
+};
+
+BootTexture g_texPanorama[6];
+BootTexture g_texLogo;
+BootTexture g_texGui;
+BootTexture g_texFont;
+bool       g_texturesLoaded = false;
+
+// GLES1 needs POT textures; all our PNGs are 256x256 already (power of two).
+bool loadPngTexture(const std::string &path, BootTexture &out)
+{
+	int w = 0, h = 0, comp = 0;
+	stbi_uc *px = stbi_load(path.c_str(), &w, &h, &comp, 4);
+	if (px == nullptr)
+	{
+		log("boot: failed to load PNG %s (%s)", path.c_str(), stbi_failure_reason());
+		return false;
+	}
+	GLuint t = 0;
+	glGenTextures(1, &t);
+	glBindTexture(GL_TEXTURE_2D, t);
+	// The font and buttons need nearest filtering to keep the pixel look.
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	stbi_image_free(px);
+	out.id = t;
+	out.w = w;
+	out.h = h;
+	log("boot: loaded texture %s (%dx%d)", path.c_str(), w, h);
+	return true;
+}
+
+bool loadBootTextures()
+{
+	const std::string dir = exeDir() + "bootassets/";
+	bool ok = true;
+	for (int i = 0; i < 6; ++i)
+		ok &= loadPngTexture(dir + "panorama" + std::to_string(i) + ".png", g_texPanorama[i]);
+	ok &= loadPngTexture(dir + "mclogo.png", g_texLogo);
+	ok &= loadPngTexture(dir + "gui.png", g_texGui);
+	ok &= loadPngTexture(dir + "glyph_00.png", g_texFont);
+	g_texturesLoaded = true;
+	return ok;
+}
+
+void bindTexture(const BootTexture &t)
+{
+	glBindTexture(GL_TEXTURE_2D, t.id);
+	glEnable(GL_TEXTURE_2D);
+	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+}
+
+void unbindTexture()
+{
+	glDisable(GL_TEXTURE_2D);
+	glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+// Draw a texture region as a quad in 2D screen space (ortho already set,
+// y grows down the screen). sx,sy = pixel topleft in the texture, w,h = size
+// in pixels, dx,dy = screen topleft, dw,dh = screen size.
+void drawTexturedQuad(const BootTexture &t,
+                      float sx, float sy, float sw, float sh,
+                      float dx, float dy, float dw, float dh,
+                      uint32_t tint = 0xffffffff)
+{
+	const float u0 = sx / static_cast<float>(t.w);
+	const float v0 = sy / static_cast<float>(t.h);
+	const float u1 = (sx + sw) / static_cast<float>(t.w);
+	const float v1 = (sy + sh) / static_cast<float>(t.h);
+
+	const float r = ((tint >> 16) & 0xff) / 255.0f;
+	const float g = ((tint >> 8) & 0xff) / 255.0f;
+	const float b = (tint & 0xff) / 255.0f;
+	const float a = ((tint >> 24) & 0xff) / 255.0f;
+
+	// GLES1 has no quads immediates: expand to a triangle strip via arrays.
+	// Texture data is uploaded with stbi's top row first; OpenGL stores that as
+	// v=0, and the game's own 2D UI renders v=0 at the top of the quad. So the
+	// source top (v0) goes to the screen-top vertex (dy), no flip.
+	const GLfloat verts[8] = { dx, dy,  dx + dw, dy,  dx, dy + dh,  dx + dw, dy + dh };
+	const GLfloat uvs[8]   = { u0, v0,  u1, v0,  u0, v1,  u1, v1 };
+	glEnableClientState(GL_VERTEX_ARRAY);
+	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+	glDisableClientState(GL_COLOR_ARRAY);
+	glColor4f(r, g, b, a);
+	glVertexPointer(2, GL_FLOAT, 0, verts);
+	glTexCoordPointer(2, GL_FLOAT, 0, uvs);
+	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+	glDisableClientState(GL_VERTEX_ARRAY);
+}
+
+// ---------------------------------------------------------------------------
+// Minecraft-style bitmap font (from glyph_00.png, 16x16 grid of 8px glyphs).
+// charWidth[k] is computed from the glyph's rightmost non-empty column, the
+// same way FontRenderer does it.
+// ---------------------------------------------------------------------------
+float g_charWidth[256];
+bool  g_widthsReady = false;
+
+void computeCharWidths()
+{
+	// Re-read pixel data for widths. Use stbi to decode the font PNG again.
+	const std::string dir = exeDir() + "bootassets/";
+	int w = 0, h = 0, comp = 0;
+	stbi_uc *px = stbi_load((dir + "glyph_00.png").c_str(), &w, &h, &comp, 4);
+	if (px == nullptr)
+	{
+		for (int k = 0; k < 256; ++k)
+			g_charWidth[k] = (k == 32) ? 4.0f : 8.0f;
+		g_widthsReady = true;
+		return;
+	}
+	for (int k = 0; k < 256; ++k)
+	{
+		const int charW = std::max(1, w / 16);
+		const int charH = std::max(1, h / 16);
+		const float scaleX = static_cast<float>(w) / 128.0f;
+		const int cx = k % 16;
+		const int cy = k / 16;
+		int px2 = charW - 1;
+		for (; px2 >= 0; --px2)
+		{
+			const int x = cx * charW + px2;
+			bool empty = true;
+			for (int py = 0; py < charH && empty; ++py)
+			{
+				const int color = px[(cy * charH + py) * w + x];
+				if (((color >> 24) & 0xff) > 16)
+					empty = false;
+			}
+			if (!empty)
+				break;
+		}
+		if (k == 32)
+			px2 = static_cast<int>(1.5f * scaleX);
+		g_charWidth[k] = (static_cast<float>(px2) + 1.0f) / scaleX + 1.0f;
+	}
+	stbi_image_free(px);
+	g_widthsReady = true;
+}
+
+float charWidth(int c)
+{
+	if (!g_widthsReady)
+		computeCharWidths();
+	if (c < 0 || c > 255)
+		c = '?';
+	return g_charWidth[c];
+}
+
+// Draw a string using the Minecraft glyph sheet. Each glyph is drawn as an
+// 8x8 cell scaled by `pixelScale` (so 1 = 8px tall). Returns the total width.
+float drawMinecraftText(float x, float y, float pixelScale, const std::string &text, uint32_t color)
+{
+	bindTexture(g_texFont);
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+	float cur = x;
+	for (char ch : text)
+	{
+		const int c = (unsigned char)ch;
+		const int col = c % 16;
+		const int row = c / 16;
+		const float cw = charWidth(c);
+		// Cell in the 256px sheet (16 cols x 16 rows of 16px each).
+		const float cell = 16.0f;
+		const float sx = col * cell;
+		const float sy = row * cell;
+		const float glyphPx = 8.0f; // glyph is 8x8 within the 16px cell
+		// Draw only the left glyphPx columns (the rest of the 16px cell is padding).
+		drawTexturedQuad(g_texFont, sx, sy, glyphPx, glyphPx,
+		                 cur, y, glyphPx * pixelScale, glyphPx * pixelScale, color);
+		cur += cw * pixelScale;
+	}
+
+	unbindTexture();
+	glDisable(GL_BLEND);
+	return cur - x;
+}
+
+float minecraftTextWidth(float pixelScale, const std::string &text)
+{
+	float w = 0;
+	for (char ch : text)
+		w += charWidth((unsigned char)ch) * pixelScale;
+	return w;
+}
+
+// ---------------------------------------------------------------------------
+// Drawing / boot screens
 // ---------------------------------------------------------------------------
 void screenClear()
 {
@@ -554,82 +624,193 @@ void screenClear()
 	glClear(GL_COLOR_BUFFER_BIT);
 }
 
+// Draw a subtle dark gradient/vignette over the panorama so the logo and text
+// stay readable, like the original title screen overlay.
+void drawVignette()
+{
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	const int W = width(), H = height();
+	// Top band (solid), then a scatter of transparency toward the middle.
+	for (int i = 0; i < 6; ++i)
+	{
+		const int y0 = i * H / 6;
+		const int y1 = (i + 1) * H / 6;
+		const int alpha = 90 - i * 8; // ~90 at top fading
+		fillRect(0, y0, W, y1, (uint32_t)(alpha << 24));
+	}
+	glDisable(GL_BLEND);
+}
+
+// Render a slowly rotating textured panorama cube, like the original title
+// screen. The cube is drawn centered on the screen with a subtle rock/sky
+// shimmer (a soft dark overlay keeps the logo and menu readable).
+float g_panTimer = 0.0f;
+
+void drawPanoramaBackdrop()
+{
+	const int W = width(), H = height();
+
+	// Perspective projection for the cube (GLES1.1 has glFrustumf).
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	const float nearPlane = 1.0f, farPlane = 5.0f;
+	const float top = nearPlane * 0.767327f; // tan(37.5 deg) *tuned for a ~75 deg FOV
+	const float aspect = (float)W / (float)H;
+	const float right = top * aspect;
+	glFrustumf(-right, right, -top, top, nearPlane, farPlane);
+	glMatrixMode(GL_MODELVIEW);
+	glLoadIdentity();
+	glTranslatef(0.0f, 0.0f, -3.0f);
+	// Slow auto-rotation (frame-rate independent).
+	const float t = g_panTimer;
+	glRotatef(t * 8.0f, 0.0f, 1.0f, 0.0f);
+	glRotatef((float)std::sin(t * 0.5f) * 8.0f, 1.0f, 0.0f, 0.0f);
+
+	glEnable(GL_TEXTURE_2D);
+	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	glEnableClientState(GL_VERTEX_ARRAY);
+	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+
+	// Cube half-size.
+	const float s = 1.0f;
+	// 6 faces: texture index, 12 vertex coords (x,y,z x4), 8 uv, 12 rgba.
+	struct Face { int tex; GLfloat v[12]; GLfloat uv[8]; GLubyte col[16]; };
+	const Face faces[6] = {
+		// back
+		{0, {-s,-s,-s, s,-s,-s, s, s,-s, -s, s,-s}, {0,0, 1,0, 1,1, 0,1}, {200,200,215,255, 200,200,215,255, 200,200,215,255, 200,200,215,255}},
+		// right
+		{1, {s,-s,-s, s,-s, s, s, s, s, s, s,-s}, {0,0, 1,0, 1,1, 0,1}, {190,190,215,255, 190,190,215,255, 190,190,215,255, 190,190,215,255}},
+		// left
+		{2, {-s,-s, s, -s,-s,-s, -s, s,-s, -s, s, s}, {0,0, 1,0, 1,1, 0,1}, {180,180,210,255, 180,180,210,255, 180,180,210,255, 180,180,210,255}},
+		// front
+		{3, {s,-s, s, -s,-s, s, -s, s, s, s, s, s}, {0,0, 1,0, 1,1, 0,1}, {200,200,215,255, 200,200,215,255, 200,200,215,255, 200,200,215,255}},
+		// down
+		{4, {-s,-s, s, s,-s, s, s,-s,-s, -s,-s,-s}, {0,0, 1,0, 1,1, 0,1}, {160,160,200,255, 160,160,200,255, 160,160,200,255, 160,160,200,255}},
+		// up
+		{5, {-s, s,-s, s, s,-s, s, s, s, -s, s, s}, {0,0, 1,0, 1,1, 0,1}, {215,215,235,255, 215,215,235,255, 215,215,235,255, 215,215,235,255}},
+	};
+
+	for (const Face &f : faces)
+	{
+		glBindTexture(GL_TEXTURE_2D, g_texPanorama[f.tex].id);
+		GLubyte cols[16]; std::memcpy(cols, f.col, sizeof(cols));
+		glEnableClientState(GL_COLOR_ARRAY);
+		glVertexPointer(3, GL_FLOAT, 0, f.v);
+		glTexCoordPointer(2, GL_FLOAT, 0, f.uv);
+		glColorPointer(4, GL_UNSIGNED_BYTE, 0, cols);
+		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	}
+
+	glDisableClientState(GL_COLOR_ARRAY);
+	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+	glDisableClientState(GL_VERTEX_ARRAY);
+	glDisable(GL_TEXTURE_2D);
+	glBindTexture(GL_TEXTURE_2D, 0);
+
+	// Restore 2D ortho for the rest of the frame.
+	glMatrixMode(GL_PROJECTION);
+	glLoadIdentity();
+	glOrthof(0.0f, (float)W, (float)H, 0.0f, -1.0f, 1.0f);
+	glMatrixMode(GL_MODELVIEW);
+	glLoadIdentity();
+
+	// Soft dark fade so the logo/text are readable.
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	fillRect(0, 0, W, H, 0x86000000);
+	glDisable(GL_BLEND);
+}
+
+// Draw the stone MINECRAFT logo, cropped to its opaque bbox.
+void drawLogo(int screenY)
+{
+	const int W = width();
+	// mclogo.png: logo occupies top-left ~155x89 of the 256px sheet.
+	const float logoW = 155.0f, logoH = 89.0f;
+	const float scale = 1.6f;
+	const float dw = logoW * scale, dh = logoH * scale;
+	const float dx = W / 2.0f - dw / 2.0f;
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	drawTexturedQuad(g_texLogo, 0, 0, logoW, logoH, dx, (float)screenY, dw, dh);
+	glDisable(GL_BLEND);
+}
+
+// Draw a Minecraft-style button from gui.png. Button source rect is
+// x=0..200, y=46 (normal) / 66 (hover) / 86 (disabled) on the 256px sheet.
+void drawMinecraftButton(const char *text, int cx, int cy, int butW, int butH, bool hovered)
+{
+	const float srcY = hovered ? 66.0f : 46.0f;
+	const float srcW = 200.0f, srcH = 20.0f;
+	const int leftX = cx - butW / 2;
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	// Left half (0..100) and right half (100..200) scaled to keep the corners.
+	drawTexturedQuad(g_texGui, 0, srcY, 100, srcH, (float)leftX, (float)cy, butW / 2.0f, (float)butH);
+	drawTexturedQuad(g_texGui, 200 - 100, srcY, 100, srcH, (float)(leftX + butW / 2), (float)cy, butW / 2.0f, (float)butH);
+	glDisable(GL_BLEND);
+	// Label in the center.
+	float labelW = minecraftTextWidth(1.5f, text);
+	float scale = 1.5f;
+	drawMinecraftText(cx - labelW / 2, cy + (butH - 8 * scale) / 2, scale, text, 0xffffffff);
+}
+
 void renderSourceSelect()
 {
 	const int W = width(), H = height();
-	const int lineH = (kGlyphH + 1) * kTextScale; // ~24 px per text line
-	fillRect(0, 0, W, H, 0xff101418);
+	drawPanoramaBackdrop();
+	drawVignette();
 
-	int y = std::max(40, H / 2 - (int)(lineH * 5.2f));
-	drawText(W / 2 - textWidth("OptiCraft webOS") / 2, y, "OptiCraft webOS");
-	y += lineH * 2;
-	drawText(W / 2 - textWidth("Choose where assets.pak comes from") / 2, y,
-	         "Choose where assets.pak comes from");
-	y += lineH * 3;
+	const int logoY = std::max(30, H / 8);
+	drawLogo(logoY);
 
-	const char *internalLabel = "Internal  (app directory)";
-	const char *usbLabel = g_usbDetected == 0
-		? "USB  (/tmp/usb/s*) - no drive"
-		: "USB  (/tmp/usb/s*) - ready";
+	const int butW = 640, butH = 60;
+	const int cx = W / 2;
+	const int y0 = std::max(logoY + 240, H / 2 - 30);
+	drawMinecraftButton("Internal  (app directory)", cx, y0, butW, butH, g_sel == 0);
+	drawMinecraftButton(g_usbDetected ? "USB  (/tmp/usb/s*) - ready" : "USB  (/tmp/usb/s*) - no drive",
+	                    cx, y0 + butH + 20, butW, butH, g_sel == 1);
 
-	const int butW = 720, butH = 90, cx = W / 2;
-
-	fillRect(cx - butW / 2, y, cx + butW / 2, y + butH, g_sel == 0 ? 0xff2f6f3f : 0xff20242a);
-	drawText(cx - textWidth(internalLabel) / 2, y + butH / 2 - lineH / 2, "%s", internalLabel);
-	y += butH + lineH;
-
-	fillRect(cx - butW / 2, y, cx + butW / 2, y + butH, g_sel == 1 ? 0xff2f6f3f : 0xff20242a);
-	drawText(cx - textWidth(usbLabel) / 2, y + butH / 2 - lineH / 2, "%s", usbLabel);
-	y += butH + lineH * 3;
-
-	drawText(cx - textWidth("A / X : confirm    left/right : move    B / Start : quit") / 2, y,
-	         "A / X : confirm    left/right : move    B / Start : quit");
+	const float hintY = y0 + butH * 2 + 90;
+	drawMinecraftText(cx - minecraftTextWidth(1.0f, "A / X : confirm    left/right : move    B / Start : quit") / 2,
+	                  hintY, 1.0f, "A / X : confirm    left/right : move    B / Start : quit", 0xffffffff);
 }
 
 void renderWaiting()
 {
 	const int W = width(), H = height();
-	const int lineH = (kGlyphH + 1) * kTextScale; // ~24 px per text line
-	fillRect(0, 0, W, H, 0xff101418);
+	drawPanoramaBackdrop();
+	drawVignette();
 
-	int y = std::max(40, H / 2 - (int)(lineH * 6.0f));
-	drawText(W / 2 - textWidth("OptiCraft webOS") / 2, y, "OptiCraft webOS");
-	y += lineH * 2;
-	drawText(W / 2 - textWidth("waiting for an assets.pak") / 2, y, "waiting for an assets.pak");
-	y += lineH * 2;
+	const int logoY = std::max(30, H / 9);
+	drawLogo(logoY);
 
 	const bool have = fileExists(sourcePakPath(g_sourceDir));
-	const char *st = have ? "assets.pak present - press Restart" : "assets.pak missing";
-	drawText(W / 2 - textWidth(st) / 2, y, "%s", st);
-	y += lineH * 2;
+	const float y1 = logoY + 220;
+	drawMinecraftText(W / 2 - minecraftTextWidth(1.5f, "waiting for an assets.pak") / 2,
+	                  y1, 1.5f, "waiting for an assets.pak", 0xffffffff);
+	const std::string st = have ? "assets.pak present - press Restart" : "assets.pak missing";
+	drawMinecraftText(W / 2 - minecraftTextWidth(1.2f, st) / 2,
+	                  y1 + 40, 1.2f, st, have ? 0xff7fff7f : 0xffff5555);
 
 	if (g_server.port > 0)
 	{
-		drawText(W / 2 - textWidth("open in a browser on the same network:") / 2, y,
-		         "open in a browser on the same network:");
-		y += lineH;
 		char url[160];
 		snprintf(url, sizeof(url), "http://<tv-ip>:%d   (upload assets.pak)", g_server.port);
-		drawText(W / 2 - textWidth(url) / 2, y, "%s", url);
-		y += lineH;
+		drawMinecraftText(W / 2 - minecraftTextWidth(1.0f, url) / 2,
+		                  y1 + 76, 1.0f, url, 0xffcccccc);
 	}
 
-	y += lineH;
-	const int butW = 300, butH = 90, cx = W / 2;
-	for (int i = 0; i < 2; ++i)
-	{
-		const int x0 = cx - butW - 16 + i * (butW + 32);
-		const char *label = (i == 0) ? "Restart" : "Quit";
-		fillRect(x0, y, x0 + butW, y + butH, g_sel == i ? 0xff2f6f3f : 0xff20242a);
-		drawText(x0 + butW / 2 - textWidth(label) / 2, y + butH / 2 - lineH / 2, "%s", label);
-	}
-	y += butH + lineH * 2;
+	const int butW = 300, butH = 60;
+	const int cx = W / 2;
+	const int yb = y1 + 150;
+	drawMinecraftButton("Restart", cx - 170, yb, butW, butH, g_sel == 0);
+	drawMinecraftButton("Quit", cx + 170, yb, butW, butH, g_sel == 1);
 
-	drawText(cx - textWidth("Restart applies the new assets.pak") / 2, y,
-	         "Restart applies the new assets.pak");
-	y += lineH;
-	drawText(cx - textWidth("A / X : select    left/right : move    B / Start : quit") / 2, y,
-	         "A / X : select    left/right : move    B / Start : quit");
+	const float hintY = yb + butH + 50;
+	drawMinecraftText(cx - minecraftTextWidth(1.0f, "A / X : select    left/right : move    B / Start : quit") / 2,
+	                  hintY, 1.0f, "A / X : select    left/right : move    B / Start : quit", 0xffffffff);
 }
 
 // ---------------------------------------------------------------------------
@@ -699,6 +880,13 @@ bool bootManagerRun()
 	g_uploadReceived = false;
 	g_phase = Phase::SourceSelect;
 
+	// Load the bundled boot-screen assets (panorama, logo, buttons, font) once.
+	if (!g_texturesLoaded)
+	{
+		loadBootTextures();
+		computeCharWidths();
+	}
+
 	const std::string usbFound = findUsbSource();
 	g_usbDetected = usbFound.empty() ? 0 : 1;
 
@@ -765,6 +953,8 @@ bool bootManagerRun()
 			renderWaiting();
 		presentFrame();
 
+		// Advance the panorama rotation (roughly real-time; ~16ms per frame).
+		g_panTimer += 1.0f / 60.0f;
 		SDL_Delay(16);
 	}
 

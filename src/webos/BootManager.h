@@ -13,9 +13,11 @@
 //      assets.pak" with [Restart] and [Quit] buttons. Restart re-scans and
 //      applies the new file; Quit shuts the app down.
 //
-// Drawing is plain OpenGL ES 1.x with an embedded 5x7 bitmap font: the game
-// fonts live inside assets.pak, which is exactly what this screen waits for,
-// so the panel cannot depend on them.
+// The boot screen is rendered in an authentic Minecraft style using assets
+// bundled with the app in deploy/webos/bootassets/ (the panorama cube faces,
+// the stone MINECRAFT logo, the gui.png button sprites and the glyph_00 font
+// sheet, all extracted from assets.pak): the panorama is drawn as the
+// backdrop, buttons are drawn from gui.png and text from the glyph sheet.
 //
 // The GL context and window are provided by webos::initialize() and must stay
 // current for the whole session.

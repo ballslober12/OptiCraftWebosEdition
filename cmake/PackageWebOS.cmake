@@ -29,6 +29,12 @@ set(WEBOS_PACKAGE_ARCH "arm")
 install(TARGETS OptiCraft RUNTIME DESTINATION .)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/appinfo.json" DESTINATION .)
 install(FILES "${CMAKE_SOURCE_DIR}/deploy/webos/icon.png" DESTINATION . RENAME icon.png)
+# Boot screen assets (panorama cube faces, stone logo, button UI, font sheet).
+# These are boundled so the assets.pak selection screen can render an authentic
+# Minecraft-style menu before any game data is chosen/mounted.
+if(EXISTS "${CMAKE_SOURCE_DIR}/deploy/webos/bootassets")
+	install(DIRECTORY "${CMAKE_SOURCE_DIR}/deploy/webos/bootassets" DESTINATION .)
+endif()
 if(EXISTS "${CMAKE_SOURCE_DIR}/deploy/webos/webos.cfg")
 	install(FILES "${CMAKE_SOURCE_DIR}/deploy/webos/webos.cfg" DESTINATION .)
 endif()
