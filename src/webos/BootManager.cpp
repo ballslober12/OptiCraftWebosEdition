@@ -37,6 +37,8 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -60,9 +62,9 @@ namespace
 
 void fillRect(int x0, int y0, int x1, int y1, uint32_t color)
 {
-	const float r = ((color >> 16) & 0xff) / 255.0f;
+	const float r = (color & 0xff) / 255.0f;      // mcColor packs ABGR: red = LSB
 	const float g = ((color >> 8) & 0xff) / 255.0f;
-	const float b = (color & 0xff) / 255.0f;
+	const float b = ((color >> 16) & 0xff) / 255.0f;
 	const float a = ((color >> 24) & 0xff) / 255.0f;
 
 	const GLfloat verts[12] = {
@@ -477,55 +479,97 @@ bool loadBootTextures()
 	return ok;
 }
 
-void bindTexture(const BootTexture &t)
-{
-	glBindTexture(GL_TEXTURE_2D, t.id);
-	glEnable(GL_TEXTURE_2D);
-	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-}
+uint32_t mcColor(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255); // defined below
 
-void unbindTexture()
+// Tinted glyph sheets for coloured text under GL_REPLACE (which ignores the
+// vertex colour, so colour is baked into a per-colour copy of the font).
+std::map<uint32_t, BootTexture> g_tintedFonts;
+std::mutex                      g_tintMutex;
+
+// Returns a copy of the glyph sheet recoloured to the given ABGR `color`
+// (alpha preserved), cached per colour.
+const BootTexture &tintedFont(uint32_t color)
 {
-	glDisable(GL_TEXTURE_2D);
+	{
+		std::lock_guard<std::mutex> lk(g_tintMutex);
+		auto it = g_tintedFonts.find(color);
+		if (it != g_tintedFonts.end())
+			return it->second;
+	}
+	const float r = (color & 0xff) / 255.0f;          // mcColor packs ABGR: red is LSB
+	const float g = ((color >> 8) & 0xff) / 255.0f;
+	const float b = ((color >> 16) & 0xff) / 255.0f;
+
+	int w = 0, h = 0, comp = 0;
+	const std::string dir = exeDir() + "bootassets/";
+	stbi_uc *px = stbi_load((dir + "glyph_00.png").c_str(), &w, &h, &comp, 4);
+	if (px == nullptr)
+		return g_texFont;
+
+	std::vector<stbi_uc> tinted(static_cast<std::size_t>(w) * h * 4);
+	for (int i = 0; i < w * h; ++i)
+	{
+		const int o = i * 4;
+		tinted[o + 0] = static_cast<stbi_uc>(px[o + 0] * r);
+		tinted[o + 1] = static_cast<stbi_uc>(px[o + 1] * g);
+		tinted[o + 2] = static_cast<stbi_uc>(px[o + 2] * b);
+		tinted[o + 3] = px[o + 3];
+	}
+	stbi_image_free(px);
+
+	GLuint id = 0;
+	glGenTextures(1, &id);
+	glBindTexture(GL_TEXTURE_2D, id);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	// Recode: flip rows so the tinted sheet matches the base font orientation.
+	std::vector<stbi_uc> flipped(static_cast<std::size_t>(w) * h * 4);
+	const int rowBytes = w * 4;
+	for (int y = 0; y < h; ++y)
+		std::memcpy(&flipped[static_cast<std::size_t>(y) * rowBytes],
+		            &tinted[static_cast<std::size_t>(h - 1 - y) * rowBytes],
+		            static_cast<std::size_t>(rowBytes));
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, flipped.data());
 	glBindTexture(GL_TEXTURE_2D, 0);
+
+	BootTexture t; t.id = id; t.w = w; t.h = h;
+	std::lock_guard<std::mutex> lk(g_tintMutex);
+	g_tintedFonts[color] = t;
+	return g_tintedFonts[color];
 }
 
 // Draw a texture region as a quad in 2D screen space (ortho already set,
 // y grows down the screen). sx,sy = pixel topleft in the texture, w,h = size
 // in pixels, dx,dy = screen topleft, dw,dh = screen size.
+//
+// Uses GL_REPLACE texturing (alpha from the texture; caller toggles GL_BLEND)
+// -- this is the exact fixed-function path the game's own blit uses and the
+// one that reliably renders on this panel (GL_MODULATE + client colour was
+// drawing white here). The texture's RGB/alpha is used directly; the caller is
+// responsible for enabling GL_BLEND when the texture has transparency.
 void drawTexturedQuad(const BootTexture &t,
                       float sx, float sy, float sw, float sh,
-                      float dx, float dy, float dw, float dh,
-                      uint32_t tint = 0xffffffff)
+                      float dx, float dy, float dw, float dh)
 {
-	// Self-contained: make sure texturing is active on unit 0, the right
-	// texture is bound and the client arrays point at it. Explicitly selecting
-	// unit 0 mirrors scalePresent(), which is what actually renders on the TV.
 	glActiveTexture(GL_TEXTURE0);
 	glClientActiveTexture(GL_TEXTURE0);
 	glEnable(GL_TEXTURE_2D);
 	glBindTexture(GL_TEXTURE_2D, t.id);
-	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 
 	const float u0 = sx / static_cast<float>(t.w);
 	const float v0 = sy / static_cast<float>(t.h);
 	const float u1 = (sx + sw) / static_cast<float>(t.w);
 	const float v1 = (sy + sh) / static_cast<float>(t.h);
 
-	const float r = ((tint >> 16) & 0xff) / 255.0f;
-	const float g = ((tint >> 8) & 0xff) / 255.0f;
-	const float b = (tint & 0xff) / 255.0f;
-	const float a = ((tint >> 24) & 0xff) / 255.0f;
-
-	// GLES1 has no quads immediates: expand to a triangle strip via arrays.
-	// Rows were flipped at upload so (v0 = image top) maps to the top of the
-	// quad. Source top (v0) -> screen-top (dy).
 	const GLfloat verts[8] = { dx, dy,  dx + dw, dy,  dx, dy + dh,  dx + dw, dy + dh };
 	const GLfloat uvs[8]   = { u0, v0,  u1, v0,  u0, v1,  u1, v1 };
 	glEnableClientState(GL_VERTEX_ARRAY);
 	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 	glDisableClientState(GL_COLOR_ARRAY);
-	glColor4f(r, g, b, a);
 	glVertexPointer(2, GL_FLOAT, 0, verts);
 	glTexCoordPointer(2, GL_FLOAT, 0, uvs);
 	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
@@ -593,30 +637,30 @@ float charWidth(int c)
 }
 
 // Pack RGBA into our 0xAABBGGRR layout (least-significant byte = R).
-uint32_t mcColor(uint8_t r, uint8_t g, uint8_t b, uint8_t a = 255)
+uint32_t mcColor(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
 {
 	return (uint32_t(a) << 24) | (uint32_t(b) << 16) | (uint32_t(g) << 8) | uint32_t(r);
 }
 
 // Draw a string using the Minecraft glyph sheet. Each glyph is drawn as an
-// 8x8 cell scaled by `pixelScale` (so 1 = 8px tall). When shadow is true the
-// glyphs are first drawn a couple px down/right in dark for the classic
-// Minecraft drop shadow. Returns the total width.
+// 8x8 cell scaled by `pixelScale` (so 1 = 8px tall) and coloured via a
+// pre-tinted copy of the sheet (GL_REPLACE ignores the vertex colour). When
+// `shadow` is true the glyphs are first drawn offset down/right in black for
+// the classic Minecraft drop shadow. Returns the total width.
 float drawMinecraftText(float x, float y, float pixelScale, const std::string &text,
                         uint32_t color, bool shadow)
 {
-	bindTexture(g_texFont);
 	glEnable(GL_BLEND);
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-	// Drop shadow pass (dark, offset +1/+1 in 8px glyph units).
+	const BootTexture &textTex = (color == 0xffffffff) ? g_texFont : tintedFont(color);
+
+	// Drop shadow pass (black glyphs offset by ~1 glyph-pixel).
 	if (shadow && !text.empty())
 	{
 		const float shx = std::max(1.0f, pixelScale);
 		const float shy = std::max(1.0f, pixelScale);
-		const float start = x;
-		// Draw onto the same texture tinted dark via the quad tint.
-		uint32_t dark = 0xa6000000;
+		const BootTexture &shadowTex = tintedFont(0xff000000);
 		float scur = x + shx;
 		for (char ch : text)
 		{
@@ -625,11 +669,10 @@ float drawMinecraftText(float x, float y, float pixelScale, const std::string &t
 			const int row = c / 16;
 			const float cw = charWidth(c);
 			if (c != 32)
-				drawTexturedQuad(g_texFont, col * 16.0f, row * 16.0f, 8.0f, 8.0f,
-				                 scur, y + shy, 8.0f * pixelScale, 8.0f * pixelScale, dark);
+				drawTexturedQuad(shadowTex, col * 16.0f, row * 16.0f, 8.0f, 8.0f,
+				                 scur, y + shy, 8.0f * pixelScale, 8.0f * pixelScale);
 			scur += cw * pixelScale;
 		}
-		(void)start;
 	}
 
 	float cur = x;
@@ -639,19 +682,12 @@ float drawMinecraftText(float x, float y, float pixelScale, const std::string &t
 		const int col = c % 16;
 		const int row = c / 16;
 		const float cw = charWidth(c);
-		// Cell in the 256px sheet (16 cols x 16 rows of 16px each).
-		const float cell = 16.0f;
-		const float sx = col * cell;
-		const float sy = row * cell;
-		const float glyphPx = 8.0f; // glyph is 8x8 within the 16px cell
-		// Draw only the left glyphPx columns (the rest of the 16px cell is padding).
 		if (c != 32)
-			drawTexturedQuad(g_texFont, sx, sy, glyphPx, glyphPx,
-			                 cur, y, glyphPx * pixelScale, glyphPx * pixelScale, color);
+			drawTexturedQuad(textTex, col * 16.0f, row * 16.0f, 8.0f, 8.0f,
+			                 cur, y, 8.0f * pixelScale, 8.0f * pixelScale);
 		cur += cw * pixelScale;
 	}
 
-	unbindTexture();
 	glDisable(GL_BLEND);
 	return cur - x;
 }
@@ -704,82 +740,84 @@ void drawVignette()
 }
 
 // Render a slowly rotating textured panorama cube, like the original title
-// screen. The cube is drawn centered on the screen with a subtle rock/sky
-// shimmer (a soft dark overlay keeps the logo and menu readable).
+// screen. This mirrors panorama.html: the camera sits inside a unit cube and
+// each of the 6 panorama faces is drawn as a textured quad with GL_REPLACE
+// (no per-vertex tint -- that was the old, broken path). A slow auto-rotation
+// (fixed pitch + constant yaw) makes it feel alive.
 float g_panTimer = 0.0f;
 
 void drawPanoramaBackdrop()
 {
 	const int W = width(), H = height();
+	const float t = g_panTimer;
 
-	// Perspective projection for the cube (GLES1.1 has glFrustumf). The camera
-	// sits at the origin INSIDE the cube (like a skybox), with a very small near
-	// plane so the four walls, floor and ceiling at z=+/-1 surround the screen.
+	// Wide perspective: camera at origin, near plane just in front so the cube
+	// walls at z=±1 fill the whole viewport (like the reference's wide FOV).
 	glMatrixMode(GL_PROJECTION);
 	glLoadIdentity();
-	const float nearPlane = 0.05f, farPlane = 10.0f;
-	const float top = nearPlane * 1.73205f; // tan(120/2) -> wide FOV fills the screen
+	const float nearPlane = 0.1f, farPlane = 10.0f;
+	const float top = nearPlane * 1.35f;      // ~108° vertical FOV -> walls fill screen
 	const float aspect = (float)W / (float)H;
 	const float right = top * aspect;
 	glFrustumf(-right, right, -top, top, nearPlane, farPlane);
 	glMatrixMode(GL_MODELVIEW);
 	glLoadIdentity();
-	// Slow auto-rotation like the original title screen: a fixed slight pitch
-	// (tilt) plus a constant slow yaw. glRotatef post-multiplies, so apply the
-	// pitch first, then the yaw.
-	const float t = g_panTimer;
-	glRotatef(12.0f, 1.0f, 0.0f, 0.0f);
-	glRotatef(-t * 24.0f, 0.0f, 1.0f, 0.0f);
+	// Same slow rotation as the reference: slight fixed pitch + steady yaw.
+	glRotatef(11.0f, 1.0f, 0.0f, 0.0f);
+	glRotatef(t * 20.0f, 0.0f, 1.0f, 0.0f);
 
-	// Depth test so the cube faces occlude correctly (camera is inside the
-	// cube; without it the last-drawn, physically-behind wall would win).
 	glEnable(GL_DEPTH_TEST);
 	glDepthFunc(GL_LEQUAL);
+	glDepthMask(GL_TRUE);
 	glClear(GL_DEPTH_BUFFER_BIT);
 
 	glActiveTexture(GL_TEXTURE0);
 	glClientActiveTexture(GL_TEXTURE0);
 	glEnable(GL_TEXTURE_2D);
 	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+	glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 	glEnableClientState(GL_VERTEX_ARRAY);
 	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+	glDisableClientState(GL_COLOR_ARRAY);
 
 	// Cube half-size.
 	const float s = 1.0f;
-	// 6 faces: texture index, 12 vertex coords (x,y,z x4), 8 uv, 12 rgba.
-	struct Face { int tex; GLfloat v[12]; GLfloat uv[8]; GLubyte col[16]; };
-	const Face faces[6] = {
-		// back
-		{0, {-s,-s,-s, s,-s,-s, s, s,-s, -s, s,-s}, {0,0, 1,0, 1,1, 0,1}, {200,200,215,255, 200,200,215,255, 200,200,215,255, 200,200,215,255}},
-		// right
-		{1, {s,-s,-s, s,-s, s, s, s, s, s, s,-s}, {0,0, 1,0, 1,1, 0,1}, {190,190,215,255, 190,190,215,255, 190,190,215,255, 190,190,215,255}},
-		// left
-		{2, {-s,-s, s, -s,-s,-s, -s, s,-s, -s, s, s}, {0,0, 1,0, 1,1, 0,1}, {180,180,210,255, 180,180,210,255, 180,180,210,255, 180,180,210,255}},
-		// front
-		{3, {s,-s, s, -s,-s, s, -s, s, s, s, s, s}, {0,0, 1,0, 1,1, 0,1}, {200,200,215,255, 200,200,215,255, 200,200,215,255, 200,200,215,255}},
-		// down
-		{4, {-s,-s, s, s,-s, s, s,-s,-s, -s,-s,-s}, {0,0, 1,0, 1,1, 0,1}, {160,160,200,255, 160,160,200,255, 160,160,200,255, 160,160,200,255}},
-		// up
-		{5, {-s, s,-s, s, s,-s, s, s, s, -s, s, s}, {0,0, 1,0, 1,1, 0,1}, {215,215,235,255, 215,215,235,255, 215,215,235,255, 215,215,235,255}},
+
+	// Each face: texture index and 3D vertices (x,y,z) for a triangle strip of
+	// 4 corners, wound so that when the camera looks at the face from inside we
+	// see the exterior. UVs are 0..1 with v=0 at the geometric TOP (image top).
+	// Face order matches the reference: back, right, left, front, bottom, top.
+	struct CubeFace { int tex; GLfloat v[12]; GLfloat uv[8]; };
+	const CubeFace faces[6] = {
+		// back   (-z)
+		{0, {-s,-s,-s,  s,-s,-s,  -s, s,-s,  s, s,-s}, {0,0, 1,0, 0,1, 1,1}},
+		// right  (+x)
+		{1, { s,-s, s,  s,-s,-s,  s, s, s,  s, s,-s}, {0,0, 1,0, 0,1, 1,1}},
+		// left   (-x)
+		{2, {-s,-s,-s,  -s,-s, s,  -s, s,-s,  -s, s, s}, {0,0, 1,0, 0,1, 1,1}},
+		// front  (+z)
+		{3, { s,-s,-s,  -s,-s,-s,  s, s,-s,  -s, s,-s}, {0,0, 1,0, 0,1, 1,1}},
+		// bottom (-y)
+		{4, {-s,-s, s,  s,-s, s,  -s,-s,-s,  s,-s,-s}, {0,0, 1,0, 0,1, 1,1}},
+		// top    (+y)
+		{5, {-s, s,-s,  s, s,-s,  -s, s, s,  s, s, s}, {0,0, 1,0, 0,1, 1,1}},
 	};
 
-	for (const Face &f : faces)
+	for (const CubeFace &f : faces)
 	{
 		glBindTexture(GL_TEXTURE_2D, g_texPanorama[f.tex].id);
-		GLubyte cols[16]; std::memcpy(cols, f.col, sizeof(cols));
-		glEnableClientState(GL_COLOR_ARRAY);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
 		glVertexPointer(3, GL_FLOAT, 0, f.v);
 		glTexCoordPointer(2, GL_FLOAT, 0, f.uv);
-		glColorPointer(4, GL_UNSIGNED_BYTE, 0, cols);
 		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 	}
 
-	glDisableClientState(GL_COLOR_ARRAY);
 	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
 	glDisableClientState(GL_VERTEX_ARRAY);
 	glDisable(GL_TEXTURE_2D);
-	glDisable(GL_DEPTH_TEST);
 	glBindTexture(GL_TEXTURE_2D, 0);
+	glDisable(GL_DEPTH_TEST);
 
 	// Restore 2D ortho for the rest of the frame.
 	glMatrixMode(GL_PROJECTION);
@@ -841,7 +879,6 @@ void renderSourceSelect()
 {
 	const int W = width(), H = height();
 	drawPanoramaBackdrop();
-	drawVignette();
 
 	const int logoY = std::max(30, H / 8);
 	drawLogo(logoY);
@@ -862,7 +899,6 @@ void renderWaiting()
 {
 	const int W = width(), H = height();
 	drawPanoramaBackdrop();
-	drawVignette();
 
 	const int logoY = std::max(30, H / 9);
 	drawLogo(logoY);
