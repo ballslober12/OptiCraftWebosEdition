@@ -1107,6 +1107,49 @@ bool bootManagerMountAssets()
 	return ret;
 }
 
+// The boot screen draws every quad with GL_REPLACE and never needs the
+// vertex-colour tint, while the game's renderer relies on the ES 1.x default
+// GL_MODULATE (texture * vertex colour) for everything tinted: the darkened
+// GUI background (0x404040 over /gui/background.png), gui.png button states,
+// biome colours, etc. When the game auto-starts in the same process right
+// after the boot screen, the REPLACE mode stayed behind and every vertex
+// colour in the game was ignored -- the menu background showed the raw dirt
+// texture at full brightness. When the app was restarted instead (assets.pak
+// already present), the context was fresh and MODULATE was the default, so
+// only the auto-start path was affected.
+//
+// Hand the GL context back to the game in its expected initial state.
+static void restoreGlStateForGame()
+{
+	for (int i = 0; i < 2; ++i)
+	{
+		const GLenum unit = static_cast<GLenum>(GL_TEXTURE0 + i);
+		glActiveTexture(unit);
+		glClientActiveTexture(unit);
+		glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+		glDisable(GL_TEXTURE_2D);
+		glBindTexture(GL_TEXTURE_2D, 0);
+		glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+	}
+	glActiveTexture(GL_TEXTURE0);
+	glClientActiveTexture(GL_TEXTURE0);
+	glDisableClientState(GL_COLOR_ARRAY);
+	glDisableClientState(GL_NORMAL_ARRAY);
+	glDisableClientState(GL_VERTEX_ARRAY);
+	glDisable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_CULL_FACE);
+	glDisable(GL_ALPHA_TEST);
+	glDisable(GL_FOG);
+	glDisable(GL_LIGHTING);
+	glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+	glDepthMask(GL_TRUE);
+	glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+	while (glGetError() != GL_NO_ERROR) {}
+}
+
 // ---------------------------------------------------------------------------
 // Public: run the whole boot flow. Returns true to start the game, false to
 // quit the app.
@@ -1145,6 +1188,7 @@ bool bootManagerRun()
 		g_sourceDir = exeDir();
 		g_sourceIsUsb = false;
 		log("boot: assets.pak found in %s, starting game", g_sourceDir.c_str());
+		restoreGlStateForGame();
 		return true;
 	}
 	if (!usbFound.empty() && fileExists(sourcePakPath(usbFound)))
@@ -1152,6 +1196,7 @@ bool bootManagerRun()
 		g_sourceDir = usbFound;
 		g_sourceIsUsb = true;
 		log("boot: assets.pak found on USB (%s), starting game", g_sourceDir.c_str());
+		restoreGlStateForGame();
 		return true;
 	}
 	g_sourceDir = exeDir();
@@ -1247,6 +1292,7 @@ bool bootManagerRun()
 	}
 
 	g_server.stop();
+	restoreGlStateForGame();
 	return started;
 }
 

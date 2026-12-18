@@ -46,7 +46,7 @@ namespace webos
 // Bumped whenever the webOS platform layer changes in a way that shows up in the
 // log. __DATE__/__TIME__ below is the compile time of THIS file only, so it does
 // not change when the renderer or a shared file is rebuilt -- the tag does.
-#define WEBOS_BUILD_TAG "opt4 (native scale, view radius 2, CTM off)"
+#define WEBOS_BUILD_TAG "opt5 (native scale, view radius 2, CTM off, boot GL state reset)"
 
 unsigned g_statDraws = 0;
 double   g_statCopyMs = 0.0;
