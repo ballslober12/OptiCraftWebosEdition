@@ -60,6 +60,17 @@ namespace webos
 namespace
 {
 
+// OpenGL ES 1.x has no GL_QUADS. The game's WebOSGles render backend keeps
+// the four vertices in perimeter order and expands each quad through the
+// shared 0,1,2 / 0,2,3 index pattern (same layout as its quad IBO). Use the
+// exact same client-index expansion here so the boot screen takes the same
+// triangle path as the in-game renderer instead of a hand-ordered strip.
+void drawQuadIndexed()
+{
+	static const GLushort kQuadIndices[6] = { 0, 1, 2, 0, 2, 3 };
+	glDrawElements(GL_TRIANGLES, 6, GL_UNSIGNED_SHORT, kQuadIndices);
+}
+
 void fillRect(int x0, int y0, int x1, int y1, uint32_t color)
 {
 	const float r = (color & 0xff) / 255.0f;      // mcColor packs ABGR: red = LSB
@@ -183,13 +194,20 @@ public:
 		memset(&addr, 0, sizeof(addr));
 		addr.sin_family = AF_INET;
 		addr.sin_addr.s_addr = htonl(INADDR_ANY);
-		addr.sin_port = 0;
+		// Prefer a fixed, memorable port so the on-screen URL is always the
+		// same; fall back to an ephemeral port only if 41600 is unavailable.
+		addr.sin_port = htons(41600);
 		if (::bind(listenFd, (struct sockaddr *)&addr, sizeof(addr)) != 0)
 		{
-			log("boot http: bind() failed: %s", strerror(errno));
-			::close(listenFd);
-			listenFd = -1;
-			return false;
+			log("boot http: bind 41600 failed (%s), using ephemeral port", strerror(errno));
+			addr.sin_port = 0;
+			if (::bind(listenFd, (struct sockaddr *)&addr, sizeof(addr)) != 0)
+			{
+				log("boot http: bind() failed: %s", strerror(errno));
+				::close(listenFd);
+				listenFd = -1;
+				return false;
+			}
 		}
 		socklen_t alen = sizeof(addr);
 		if (::getsockname(listenFd, (struct sockaddr *)&addr, &alen) == 0)
@@ -568,14 +586,15 @@ void drawTexturedQuad(const BootTexture &t,
 	const float vTop = (t.h - sy) / static_cast<float>(t.h);
 	const float vBot = (t.h - sy - sh) / static_cast<float>(t.h);
 
-	const GLfloat verts[8] = { dx, dy,  dx + dw, dy,  dx, dy + dh,  dx + dw, dy + dh };
-	const GLfloat uvs[8]   = { u0, vTop,  u1, vTop,  u0, vBot,  u1, vBot };
+	// Vertices in perimeter order (TL, TR, BR, BL) for drawQuadIndexed().
+	const GLfloat verts[8] = { dx, dy,  dx + dw, dy,  dx + dw, dy + dh,  dx, dy + dh };
+	const GLfloat uvs[8]   = { u0, vTop,  u1, vTop,  u1, vBot,  u0, vBot };
 	glEnableClientState(GL_VERTEX_ARRAY);
 	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 	glDisableClientState(GL_COLOR_ARRAY);
 	glVertexPointer(2, GL_FLOAT, 0, verts);
 	glTexCoordPointer(2, GL_FLOAT, 0, uvs);
-	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+	drawQuadIndexed();
 	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
 	glDisableClientState(GL_VERTEX_ARRAY);
 }
@@ -827,32 +846,32 @@ void drawPanoramaBackdrop()
 	glVertexPointer(3, GL_FLOAT, 0, verts);
 	glTexCoordPointer(2, GL_FLOAT, 0, uvs);
 
-	// Draw order: the four side walls + top/bottom exactly like the reference.
-	// Painted back-to-front-ish since there is no depth buffer; the rich
-	// landscape walls (0,1,2) are drawn last so they cover the empty-sky faces.
+	// Draw order matches the reference: back, right, left, front, bottom, top.
+	// With the camera inside the cube the six faces tile the whole view, so no
+	// depth test is needed as long as every quad is triangulated completely.
 	const GLfloat faceY[6] = { 0, 90, 180, -90, 0, 0 };  // rotY per face
 	const GLfloat faceX[6] = { 0, 0, 0, 0, 90, -90 };    // rotX for bottom/top
-	const int drawOrder[6] = { 4, 5, 3, 0, 1, 2 };        // bottom,top,front,then landscape
+	const int drawOrder[6] = { 0, 1, 2, 3, 4, 5 };
 
 	for (int i = 0; i < 6; ++i)
 	{
 		const int face = drawOrder[i];
 
-		// modelview = base * FACE_ROT(face).
-		// base = rotX(180) * rotX(12) * rotY(yaw). glRotatef post-multiplies,
-		// so apply from rightmost-first: FACE_ROT, then yaw, rotX(12), rotX(180).
+		// modelview = base * FACE_ROT(face), where
+		// base = rotX(180) * rotX(12) * rotY(yaw). glRotatef post-multiplies the
+		// current matrix, so issue base first and the face rotation last.
 		glLoadIdentity();
+		glRotatef(180.0f, 1.0f, 0.0f, 0.0f);
+		glRotatef(12.0f, 1.0f, 0.0f, 0.0f);
+		glRotatef(yaw, 0.0f, 1.0f, 0.0f);
 		if (faceX[face] != 0.0f) glRotatef(faceX[face], 1.0f, 0.0f, 0.0f);
 		else                     glRotatef(faceY[face], 0.0f, 1.0f, 0.0f);
-		glRotatef(yaw, 0.0f, 1.0f, 0.0f);
-		glRotatef(12.0f, 1.0f, 0.0f, 0.0f);
-		glRotatef(180.0f, 1.0f, 0.0f, 0.0f);
 
 		const BootTexture &b = g_texPanorama[face];
 		glBindTexture(GL_TEXTURE_2D, b.id);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+		drawQuadIndexed();
 	}
 
 	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
