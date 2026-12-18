@@ -160,6 +160,11 @@ public:
 	std::string destDir;
 	std::thread th;
 	std::atomic<bool> stopping{false};
+	// Upload progress shown on the webOS waiting screen:
+	// 0 = idle, 1 = receiving ("uploading... wait"), 2 = done, 3 = failed.
+	std::atomic<int>  uploadState{0};
+	std::atomic<long> uploadBytes{0};
+	std::atomic<long> uploadTotal{0};
 
 	void stop()
 	{
@@ -183,6 +188,9 @@ public:
 		stop();
 		destDir = dir;
 		stopping.store(false);
+		uploadState.store(0);
+		uploadBytes.store(0);
+		uploadTotal.store(0);
 		listenFd = ::socket(AF_INET, SOCK_STREAM, 0);
 		if (listenFd < 0)
 		{
@@ -279,7 +287,7 @@ private:
 		if (req.rfind("GET", 0) == 0)
 			servePage(c);
 		else if (req.rfind("POST", 0) == 0)
-			serveUpload(c, head);
+			serveUpload(c, req);
 		else
 		{
 			const char *r = "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -371,10 +379,15 @@ private:
 		if (!cl.empty())
 			want = std::atol(cl.c_str());
 
-		const std::string tmp = "/tmp/boot-upload.bin";
+		const std::string target = this->destDir + "/assets.pak";
+		// Write the temp file next to the destination (not /tmp, which is a
+		// small tmpfs on the TV and can fill up on a ~200 MB assets.pak), then
+		// rename atomically once complete.
+		const std::string tmp = target + ".part";
 		FILE *out = fopen(tmp.c_str(), "wb");
 		if (!out)
 		{
+			uploadState.store(3);
 			const char *r = "HTTP/1.1 500 Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 			(void)!::send(c, r, (int)strlen(r), MSG_NOSIGNAL);
 			::close(c);
@@ -393,6 +406,10 @@ private:
 		if (want <= 0)
 			want = 1L << 30; // no length given: cap at 1 GiB, stop on timeout
 
+		uploadBytes.store(0);
+		uploadTotal.store(want);
+		uploadState.store(1); // receiving -> screen shows "uploading... wait"
+
 		long total = 0;
 		char buf[65536];
 		while (total < want)
@@ -404,6 +421,7 @@ private:
 				break; // client closed or (only with no length) timed out
 			fwrite(buf, 1, (size_t)n, out);
 			total += n;
+			uploadBytes.store(total);
 		}
 		fclose(out);
 
@@ -412,15 +430,16 @@ private:
 
 		if (total > 0)
 		{
-			const std::string target = this->destDir + "/assets.pak";
 			if (::rename(tmp.c_str(), target.c_str()) == 0)
 			{
 				g_uploadReceived = true;
+				uploadState.store(2); // done -> screen shows "Done! ..."
 				log("boot http: saved assets.pak (%ld bytes) to %s", total, target.c_str());
 				(void)!::send(c, ok, (int)strlen(ok), MSG_NOSIGNAL);
 			}
 			else
 			{
+				uploadState.store(3);
 				log("boot http: rename to %s failed: %s", target.c_str(), strerror(errno));
 				::unlink(tmp.c_str());
 				(void)!::send(c, bad, (int)strlen(bad), MSG_NOSIGNAL);
@@ -428,6 +447,7 @@ private:
 		}
 		else
 		{
+			uploadState.store(3);
 			::unlink(tmp.c_str());
 			(void)!::send(c, bad, (int)strlen(bad), MSG_NOSIGNAL);
 		}
@@ -981,12 +1001,39 @@ void renderWaiting()
 	drawLogo(logoY);
 
 	const bool have = fileExists(sourcePakPath(g_sourceDir));
+	const int upState = g_server.uploadState.load();
 	const float y1 = logoY + 240;
 	drawMinecraftText(W / 2 - minecraftTextWidth(3.0f, "waiting for an assets.pak") / 2,
 	                  y1, 3.0f, "waiting for an assets.pak", 0xffffffff, true);
-	const std::string st = have ? "assets.pak present - press Restart" : "assets.pak missing";
+
+	std::string st;
+	uint32_t stColor = 0xffffffff; // white
+	if (upState == 1)
+	{
+		// Receiving: tell the user to wait, with a rough percentage.
+		const long tot = g_server.uploadTotal.load();
+		const long got = g_server.uploadBytes.load();
+		const int pct = (tot > 0) ? (int)((got * 100) / tot) : 0;
+		st = "uploading... wait " + std::to_string(pct) + "%";
+		stColor = mcColor(255, 255, 160); // yellow
+	}
+	else if (upState == 2)
+	{
+		st = "Done! You can restart the app now!";
+		stColor = mcColor(127, 255, 127); // green
+	}
+	else if (upState == 3)
+	{
+		st = "upload failed - try again";
+		stColor = mcColor(255, 85, 85); // red
+	}
+	else
+	{
+		st = have ? "assets.pak present - press Restart" : "assets.pak missing";
+		stColor = have ? mcColor(127, 255, 127) : mcColor(255, 85, 85);
+	}
 	drawMinecraftText(W / 2 - minecraftTextWidth(2.0f, st) / 2,
-	                  y1 + 60, 2.0f, st, have ? mcColor(127, 255, 127) : mcColor(255, 85, 85), true);
+	                  y1 + 60, 2.0f, st, stColor, true);
 
 	if (g_server.port > 0)
 	{
