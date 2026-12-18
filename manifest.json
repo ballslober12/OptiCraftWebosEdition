@@ -6,6 +6,6 @@
   "icon": "https://raw.githubusercontent.com/ballslober12/OptiCraftWebosEdition/main/deploy/webos/icon.png",
   "link": "https://github.com/ballslober12/OptiCraftWebosEdition",
   "ipkUrl": "https://github.com/ballslober12/OptiCraftWebosEdition/releases/latest/download/com.opticraft.webos_1.7.3_arm.ipk",
-  "ipkHash": "b819ac1c215be14215bed71d4e08899118d4c4a6a45dc3aa8d76e5191fc475ec",
-  "ipkSize": 2840816
+  "ipkHash": "3b02d2793e529cc7238e330b9fea678616c16b35fa583c798f753eac12f77483",
+  "ipkSize": 2840950
 }

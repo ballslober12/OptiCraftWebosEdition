@@ -565,12 +565,38 @@ float charWidth(int c)
 }
 
 // Draw a string using the Minecraft glyph sheet. Each glyph is drawn as an
-// 8x8 cell scaled by `pixelScale` (so 1 = 8px tall). Returns the total width.
-float drawMinecraftText(float x, float y, float pixelScale, const std::string &text, uint32_t color)
+// 8x8 cell scaled by `pixelScale` (so 1 = 8px tall). When shadow is true the
+// glyphs are first drawn a couple px down/right in dark for the classic
+// Minecraft drop shadow. Returns the total width.
+float drawMinecraftText(float x, float y, float pixelScale, const std::string &text,
+                        uint32_t color, bool shadow)
 {
 	bindTexture(g_texFont);
 	glEnable(GL_BLEND);
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+	// Drop shadow pass (dark, offset +1/+1 in 8px glyph units).
+	if (shadow && !text.empty())
+	{
+		const float shx = std::max(1.0f, pixelScale);
+		const float shy = std::max(1.0f, pixelScale);
+		const float start = x;
+		// Draw onto the same texture tinted dark via the quad tint.
+		uint32_t dark = 0xa6000000;
+		float scur = x + shx;
+		for (char ch : text)
+		{
+			const int c = (unsigned char)ch;
+			const int col = c % 16;
+			const int row = c / 16;
+			const float cw = charWidth(c);
+			if (c != 32)
+				drawTexturedQuad(g_texFont, col * 16.0f, row * 16.0f, 8.0f, 8.0f,
+				                 scur, y + shy, 8.0f * pixelScale, 8.0f * pixelScale, dark);
+			scur += cw * pixelScale;
+		}
+		(void)start;
+	}
 
 	float cur = x;
 	for (char ch : text)
@@ -585,8 +611,9 @@ float drawMinecraftText(float x, float y, float pixelScale, const std::string &t
 		const float sy = row * cell;
 		const float glyphPx = 8.0f; // glyph is 8x8 within the 16px cell
 		// Draw only the left glyphPx columns (the rest of the 16px cell is padding).
-		drawTexturedQuad(g_texFont, sx, sy, glyphPx, glyphPx,
-		                 cur, y, glyphPx * pixelScale, glyphPx * pixelScale, color);
+		if (c != 32)
+			drawTexturedQuad(g_texFont, sx, sy, glyphPx, glyphPx,
+			                 cur, y, glyphPx * pixelScale, glyphPx * pixelScale, color);
 		cur += cw * pixelScale;
 	}
 
@@ -662,10 +689,12 @@ void drawPanoramaBackdrop()
 	glMatrixMode(GL_MODELVIEW);
 	glLoadIdentity();
 	glTranslatef(0.0f, 0.0f, -3.0f);
-	// Slow auto-rotation (frame-rate independent).
+	// Slow auto-rotation like the original title screen: a fixed slight pitch
+	// (tilt) plus a constant slow yaw. glRotatef post-multiplies, so apply the
+	// pitch first, then the yaw.
 	const float t = g_panTimer;
-	glRotatef(t * 8.0f, 0.0f, 1.0f, 0.0f);
-	glRotatef((float)std::sin(t * 0.5f) * 8.0f, 1.0f, 0.0f, 0.0f);
+	glRotatef(12.0f, 1.0f, 0.0f, 0.0f);
+	glRotatef(-t * 24.0f, 0.0f, 1.0f, 0.0f);
 
 	glEnable(GL_TEXTURE_2D);
 	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
@@ -715,10 +744,10 @@ void drawPanoramaBackdrop()
 	glMatrixMode(GL_MODELVIEW);
 	glLoadIdentity();
 
-	// Soft dark fade so the logo/text are readable.
+	// Soft dark fade so the logo/text are readable without hiding the panorama.
 	glEnable(GL_BLEND);
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	fillRect(0, 0, W, H, 0x86000000);
+	fillRect(0, 0, W, H, 0x4d000000);
 	glDisable(GL_BLEND);
 }
 
@@ -726,14 +755,20 @@ void drawPanoramaBackdrop()
 void drawLogo(int screenY)
 {
 	const int W = width();
-	// mclogo.png: logo occupies top-left ~155x89 of the 256px sheet.
-	const float logoW = 155.0f, logoH = 89.0f;
-	const float scale = 1.6f;
-	const float dw = logoW * scale, dh = logoH * scale;
-	const float dx = W / 2.0f - dw / 2.0f;
+	// mclogo.png: the stone MINECRAFT wordmark spans the top rows of the 256px
+	// sheet, split into "MINEC" (x0..155, y0..44) and "RAFT" (x0..119, y45..89).
+	// Scale as one block so the two halves sit flush, like the reference menu.
+	const float scale = 1.8f;
+	const float totalW = 274.0f * scale, totalH = 44.0f * scale;
+	const float dx = W / 2.0f - totalW / 2.0f;
 	glEnable(GL_BLEND);
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	drawTexturedQuad(g_texLogo, 0, 0, logoW, logoH, dx, (float)screenY, dw, dh);
+	// MINEC
+	drawTexturedQuad(g_texLogo, 0, 0, 155, 44,
+	                 dx, (float)screenY, 155.0f * scale, 44.0f * scale);
+	// RAFT
+	drawTexturedQuad(g_texLogo, 0, 45, 119, 44,
+	                 dx + 155.0f * scale, (float)screenY, 119.0f * scale, 44.0f * scale);
 	glDisable(GL_BLEND);
 }
 
@@ -742,18 +777,20 @@ void drawLogo(int screenY)
 void drawMinecraftButton(const char *text, int cx, int cy, int butW, int butH, bool hovered)
 {
 	const float srcY = hovered ? 66.0f : 46.0f;
-	const float srcW = 200.0f, srcH = 20.0f;
+	const float srcH = 20.0f;
 	const int leftX = cx - butW / 2;
 	glEnable(GL_BLEND);
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	// Left half (0..100) and right half (100..200) scaled to keep the corners.
+	// Left half (0..100) and right half (200-100..200) scaled to keep corners.
 	drawTexturedQuad(g_texGui, 0, srcY, 100, srcH, (float)leftX, (float)cy, butW / 2.0f, (float)butH);
-	drawTexturedQuad(g_texGui, 200 - 100, srcY, 100, srcH, (float)(leftX + butW / 2), (float)cy, butW / 2.0f, (float)butH);
+	drawTexturedQuad(g_texGui, 100, srcY, 100, srcH, (float)(leftX + butW / 2), (float)cy, butW / 2.0f, (float)butH);
 	glDisable(GL_BLEND);
-	// Label in the center.
-	float labelW = minecraftTextWidth(1.5f, text);
-	float scale = 1.5f;
-	drawMinecraftText(cx - labelW / 2, cy + (butH - 8 * scale) / 2, scale, text, 0xffffffff);
+
+	// Label: yellow when hovered/selected, grey otherwise (matches reference).
+	const float scale = 1.5f;
+	const uint32_t labelColor = hovered ? 0xffffa0ff : 0xe0e0e0ff;
+	float labelW = minecraftTextWidth(scale, text);
+	drawMinecraftText(cx - labelW / 2, cy + (butH - 8 * scale) / 2, scale, text, labelColor, true);
 }
 
 void renderSourceSelect()
@@ -774,7 +811,7 @@ void renderSourceSelect()
 
 	const float hintY = y0 + butH * 2 + 90;
 	drawMinecraftText(cx - minecraftTextWidth(1.0f, "A / X : confirm    left/right : move    B / Start : quit") / 2,
-	                  hintY, 1.0f, "A / X : confirm    left/right : move    B / Start : quit", 0xffffffff);
+	                  hintY, 1.0f, "A / X : confirm    left/right : move    B / Start : quit", 0xffffffff, true);
 }
 
 void renderWaiting()
@@ -789,17 +826,17 @@ void renderWaiting()
 	const bool have = fileExists(sourcePakPath(g_sourceDir));
 	const float y1 = logoY + 220;
 	drawMinecraftText(W / 2 - minecraftTextWidth(1.5f, "waiting for an assets.pak") / 2,
-	                  y1, 1.5f, "waiting for an assets.pak", 0xffffffff);
+	                  y1, 1.5f, "waiting for an assets.pak", 0xffffffff, true);
 	const std::string st = have ? "assets.pak present - press Restart" : "assets.pak missing";
 	drawMinecraftText(W / 2 - minecraftTextWidth(1.2f, st) / 2,
-	                  y1 + 40, 1.2f, st, have ? 0xff7fff7f : 0xffff5555);
+	                  y1 + 40, 1.2f, st, have ? 0xff7fff7f : 0xffff5555, true);
 
 	if (g_server.port > 0)
 	{
 		char url[160];
 		snprintf(url, sizeof(url), "http://<tv-ip>:%d   (upload assets.pak)", g_server.port);
 		drawMinecraftText(W / 2 - minecraftTextWidth(1.0f, url) / 2,
-		                  y1 + 76, 1.0f, url, 0xffcccccc);
+		                  y1 + 76, 1.0f, url, 0xffcccccc, true);
 	}
 
 	const int butW = 300, butH = 60;
@@ -810,7 +847,7 @@ void renderWaiting()
 
 	const float hintY = yb + butH + 50;
 	drawMinecraftText(cx - minecraftTextWidth(1.0f, "A / X : select    left/right : move    B / Start : quit") / 2,
-	                  hintY, 1.0f, "A / X : select    left/right : move    B / Start : quit", 0xffffffff);
+	                  hintY, 1.0f, "A / X : select    left/right : move    B / Start : quit", 0xffffffff, true);
 }
 
 // ---------------------------------------------------------------------------
