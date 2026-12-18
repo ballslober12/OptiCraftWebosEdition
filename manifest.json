@@ -1,11 +1,11 @@
 {
   "id": "com.opticraft.webos",
   "title": "OptiCraft webOS",
-  "version": "1.7.4",
+  "version": "1.2.5",
   "maintainer": "ballslober12",
   "icon": "https://raw.githubusercontent.com/ballslober12/OptiCraftWebosEdition/main/deploy/webos/icon.png",
   "link": "https://github.com/ballslober12/OptiCraftWebosEdition",
-  "ipkUrl": "https://github.com/ballslober12/OptiCraftWebosEdition/releases/latest/download/com.opticraft.webos_1.7.4_arm.ipk",
-  "ipkHash": "924f0057f9505e6759b4ab979eb0c8ef1642322276fee2917f12b47f6f40c058",
-  "ipkSize": 2843392
+  "ipkUrl": "https://github.com/ballslober12/OptiCraftWebosEdition/releases/latest/download/com.opticraft.webos_1.2.5_arm.ipk",
+  "ipkHash": "2e6c18512206cd04db274c0ef80ec5c3dffce7108db726e33a77dbc78df55deb",
+  "ipkSize": 2843406
 }

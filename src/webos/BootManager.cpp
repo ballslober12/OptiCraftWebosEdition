@@ -51,6 +51,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/types.h>
 #include <unistd.h>
 
@@ -365,8 +366,10 @@ private:
 
 	void serveUpload(int c, const std::string &head)
 	{
+		long want = 0;
 		const std::string cl = headerValue(head, "Content-Length");
-		(void)cl; // read body to EOF (Connection: close from our page)
+		if (!cl.empty())
+			want = std::atol(cl.c_str());
 
 		const std::string tmp = "/tmp/boot-upload.bin";
 		FILE *out = fopen(tmp.c_str(), "wb");
@@ -378,13 +381,27 @@ private:
 			return;
 		}
 
+		// iOS/WebKit keeps the connection open after sending the body while it
+		// waits for the response, so reading until EOF would never return and the
+		// upload would freeze at the end. Read exactly Content-Length bytes and
+		// reply immediately. A receive timeout guards against a missing length.
+		struct timeval tv;
+		tv.tv_sec = 30;
+		tv.tv_usec = 0;
+		::setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+		if (want <= 0)
+			want = 1L << 30; // no length given: cap at 1 GiB, stop on timeout
+
 		long total = 0;
 		char buf[65536];
-		for (;;)
+		while (total < want)
 		{
-			ssize_t n = ::recv(c, buf, sizeof(buf), 0);
+			long left = want - total;
+			size_t toread = (size_t)std::min<long>(left, (long)sizeof(buf));
+			ssize_t n = ::recv(c, buf, toread, 0);
 			if (n <= 0)
-				break;
+				break; // client closed or (only with no length) timed out
 			fwrite(buf, 1, (size_t)n, out);
 			total += n;
 		}

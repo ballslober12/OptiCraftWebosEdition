@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(OptiCraftHeritage
-    VERSION 1.7.4
+    VERSION 1.2.5
     DESCRIPTION "OptiCraft Heritage - heavily modified clean-room C++ implementation"
     LANGUAGES C CXX
 )
