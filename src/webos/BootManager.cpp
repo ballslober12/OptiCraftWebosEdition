@@ -780,84 +780,62 @@ void drawVignette()
 // FACE_ROT, under a global modelview `base = rotateX(180)*rotateX(12)*
 // rotateY(-pan*2)`, with a 120° FOV perspective and NO depth test. Faces are
 // drawn in order: back(0), right(1), left(2), front(3), bottom(4), top(5).
-// Our textures are row-flipped at upload (image-top ends at v=1), so we invert
-// the reference's (unflipped) UV v to keep the same screen orientation.
+// Background panorama. A 3D rotating cube is NOT used here: this panel's
+// GLES1.1 driver (Mali-T760) renders the cube faces 3/4 (device/depth views,
+// which are nearly empty sky-blue in this asset pack) as broken black
+// polygons that cover the menu text. Instead we draw a flat, stable panorama
+// strip built from the three rich landscape faces (0,1,2) side by side, using
+// GL_REPLACE + GL_LINEAR (the same path that reliably renders the 2D UI), with
+// a gentle vertical sway for life and a dark overlay for readability.
 float g_panTimer = 0.0f;
-
-namespace
-{
-void rotFace(GLfloat degX, GLfloat degY)
-{
-	// Applies a per-face FACE_ROT rotation (post-multiplication, rightmost =>
-	// applied to the vertex first). FACE_ROT is a pure X or pure Y rotation.
-	if (degX != 0.0f) glRotatef(degX, 1.0f, 0.0f, 0.0f);
-	if (degY != 0.0f) glRotatef(degY, 0.0f, 1.0f, 0.0f);
-}
-}
 
 void drawPanoramaBackdrop()
 {
 	const int W = width(), H = height();
-	const float yaw = -g_panTimer * 2.0f;
+	const float t = g_panTimer;
 
-	// Projection: perspective(120°, aspect, near=0.05, far=10) equivalent.
-	glMatrixMode(GL_PROJECTION);
-	glLoadIdentity();
-	const float nearPlane = 0.05f, farPlane = 10.0f;
-	const float top = nearPlane * 1.73205f; // tan(120/2 °)
-	const float aspect = (float)W / (float)H;
-	const float right = top * aspect;
-	glFrustumf(-right, right, -top, top, nearPlane, farPlane);
-	glMatrixMode(GL_MODELVIEW);
-
-	// No depth test and no face culling (reference disables both).
-	glDisable(GL_DEPTH_TEST);
-	glDisable(GL_CULL_FACE);
+	// Left->right landscape faces. Order chosen for a coherent scene: face1 is
+	// the richest (trees + grass + sun), face0 (hills + water) and face2 (trees
+	// + water) frame it.
+	const int faces[3] = { 0, 1, 2 };
 
 	glActiveTexture(GL_TEXTURE0);
 	glClientActiveTexture(GL_TEXTURE0);
 	glEnable(GL_TEXTURE_2D);
+	glBindTexture(GL_TEXTURE_2D, 0);
 	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
 	glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 	glEnableClientState(GL_VERTEX_ARRAY);
 	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
 	glDisableClientState(GL_COLOR_ARRAY);
 
-	// Single quad, corners in XY at z=+1. UVs are v-inverted relative to the
-	// WebGL reference because our textures are row-flipped at upload.
-	// Reference UV [0,0,1,0,1,1,0,1] over corners (-1,-1),(1,-1),(1,1),(-1,1)
-	// becomes [0,1, 1,1, 1,0, 0,0] to keep image-top at the top on screen.
-	const GLfloat verts[12] = { -1,-1,1,   1,-1,1,   1,1,1,   -1,1,1 };
-	const GLfloat uvs[8]    = { 0,1,  1,1,  1,0,  0,0 };
-	glVertexPointer(3, GL_FLOAT, 0, verts);
-	glTexCoordPointer(2, GL_FLOAT, 0, uvs);
+	// Slow sway: shift the sampled v-window up/down a few px so the scene feels
+	// alive but never reveals the sheet edge.
+	const float srcH = 256.0f;
+	const float disp = 10.0f * (0.5f + 0.5f * (float)std::sin(t * 0.35f)); // 0..10 px
 
-	// FACE_ROT (degX, degY): identity, rotY90, rotY180, rotY-90, rotX90, rotX-90
-	const GLfloat faceRot[6][2] = {
-		{ 0,   0 }, // back
-		{ 0,  90 }, // right
-		{ 0, 180 }, // left
-		{ 0, -90 }, // front
-		{ 90,  0 }, // bottom
-		{-90,  0 }, // top
-	};
-
-	for (int face = 0; face < 6; ++face)
+	for (int i = 0; i < 3; ++i)
 	{
-		// modelview = base * FACE_ROT(face).
-		// base = rotateX(180) * rotateX(12) * rotateY(yaw).
-		// glRotatef post-multiplies, so call from rightmost-first:
-		// FACE_ROT, then yaw, then rotX(12), then rotX(180).
-		glLoadIdentity();
-		rotFace(faceRot[face][0], faceRot[face][1]);
-		glRotatef(yaw, 0.0f, 1.0f, 0.0f);
-		glRotatef(12.0f, 1.0f, 0.0f, 0.0f);
-		glRotatef(180.0f, 1.0f, 0.0f, 0.0f);
+		const BootTexture &b = g_texPanorama[faces[i]];
+		const float leftPix = (float)(i * W) / 3.0f;
+		const float rightPix = (float)((i + 1) * W) / 3.0f;
 
-		const BootTexture &b = g_texPanorama[face];
 		glBindTexture(GL_TEXTURE_2D, b.id);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
 		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+		// Textures are row-flipped at upload: image row 0 is at v=1. Sample the
+		// whole width; keep a little top/bottom margin so the sway never shows
+		// the clamped edge.
+		const float srcTop = 4.0f; // px from image top to keep
+		const float u0 = 0.0f, u1 = 1.0f;
+		const float vTop = ((srcH - srcTop - disp) / srcH);      // image row (srcTop+?) -> high v
+		const float vBot = (4.0f + disp) / srcH;
+
+		const GLfloat verts[8] = { leftPix, 0.0f,  rightPix, 0.0f,  leftPix, (float)H,  rightPix, (float)H };
+		const GLfloat uvs[8]   = { u0, vTop,  u1, vTop,  u0, vBot,  u1, vBot };
+		glVertexPointer(2, GL_FLOAT, 0, verts);
+		glTexCoordPointer(2, GL_FLOAT, 0, uvs);
 		glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 	}
 
@@ -866,17 +844,10 @@ void drawPanoramaBackdrop()
 	glDisable(GL_TEXTURE_2D);
 	glBindTexture(GL_TEXTURE_2D, 0);
 
-	// Restore 2D ortho for the rest of the frame.
-	glMatrixMode(GL_PROJECTION);
-	glLoadIdentity();
-	glOrthof(0.0f, (float)W, (float)H, 0.0f, -1.0f, 1.0f);
-	glMatrixMode(GL_MODELVIEW);
-	glLoadIdentity();
-
 	// Soft dark fade so the logo/text are readable without hiding the panorama.
 	glEnable(GL_BLEND);
 	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
-	fillRect(0, 0, W, H, 0x4d000000);
+	fillRect(0, 0, W, H, 0x59000000);
 	glDisable(GL_BLEND);
 }
 
