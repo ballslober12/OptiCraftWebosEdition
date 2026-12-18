@@ -429,6 +429,13 @@ bool loadPngTexture(const std::string &path, BootTexture &out)
 	GLuint t = 0;
 	glGenTextures(1, &t);
 	glBindTexture(GL_TEXTURE_2D, t);
+	// Filtering/clamp MUST be set or the texture is incomplete (default min
+	// filter is mipmapped) and GL draws it as white/nothing. Nearest keeps the
+	// pixel-art look.
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	// OpenGL treats the first byte row of glTexImage2D as the BOTTOM of the
 	// texture, while stbi_load returns the top row first. Flip the rows so the
 	// texture is stored upright; then UV (0,0) = top-left of the image and the
@@ -441,6 +448,12 @@ bool loadPngTexture(const std::string &path, BootTexture &out)
 			            &px[static_cast<std::size_t>(h - 1 - y) * rowBytes],
 			            static_cast<std::size_t>(rowBytes));
 		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, flipped.data());
+	}
+	// Report any GL error right after upload for easy diagnosis on the TV log.
+	{
+		GLenum e = glGetError();
+		if (e != GL_NO_ERROR)
+			log("boot: GL error %#x uploading %s", (unsigned)e, path.c_str());
 	}
 	glBindTexture(GL_TEXTURE_2D, 0);
 	stbi_image_free(px);
@@ -724,6 +737,8 @@ void drawPanoramaBackdrop()
 	glDepthFunc(GL_LEQUAL);
 	glClear(GL_DEPTH_BUFFER_BIT);
 
+	glActiveTexture(GL_TEXTURE0);
+	glClientActiveTexture(GL_TEXTURE0);
 	glEnable(GL_TEXTURE_2D);
 	glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
 	glEnableClientState(GL_VERTEX_ARRAY);
