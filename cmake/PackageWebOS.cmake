@@ -38,16 +38,11 @@ endif()
 if(EXISTS "${CMAKE_SOURCE_DIR}/deploy/webos/webos.cfg")
 	install(FILES "${CMAKE_SOURCE_DIR}/deploy/webos/webos.cfg" DESTINATION .)
 endif()
-# Game data. `assets/` holds the Minecraft asset tree (or assets.pak, which the
-# runtime mounts from the executable directory); `resources/` holds sounds.
-if(EXISTS "${CMAKE_SOURCE_DIR}/assets")
-	install(DIRECTORY "${CMAKE_SOURCE_DIR}/assets" DESTINATION .)
-endif()
+# Game data is NOT bundled: the boot screen lets the user provide assets.pak
+# (via USB under /tmp/usb/s* or through the HTTP upload page). The IPK ships
+# only the small bootassets/ textures needed to render that screen.
 if(EXISTS "${CMAKE_SOURCE_DIR}/resources")
 	install(DIRECTORY "${CMAKE_SOURCE_DIR}/resources" DESTINATION .)
-endif()
-if(EXISTS "${CMAKE_SOURCE_DIR}/assets.pak")
-	install(FILES "${CMAKE_SOURCE_DIR}/assets.pak" DESTINATION .)
 endif()
 
 # lib/: only the SDL2 runtime, as one real file named by its SONAME
