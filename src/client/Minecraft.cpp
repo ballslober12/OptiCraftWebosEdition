@@ -302,6 +302,7 @@ Minecraft::Minecraft(int_t width, int_t height, bool flag) :
     joinPlayerCounter(0)
 {
     PLATFORM_BOOT_LOG(PLATFORM_BOOT_PREFIX " ctor: static init begin\n");
+    Config::setMinecraft(this);
     Material::initialize();
     Block::initialize();
     ChunkBlockMap::initialize();

@@ -46,7 +46,7 @@ namespace webos
 // Bumped whenever the webOS platform layer changes in a way that shows up in the
 // log. __DATE__/__TIME__ below is the compile time of THIS file only, so it does
 // not change when the renderer or a shared file is rebuilt -- the tag does.
-#define WEBOS_BUILD_TAG "opt5 (native scale, view radius 2, CTM off, boot GL state reset)"
+#define WEBOS_BUILD_TAG "opt14 (native scale, view radius 2, CTM off, boot GL state reset, NPOT clamp, audio, gl-diag, tex-id-diag, listbind, recdiag2, terrainrebid2)"
 
 unsigned g_statDraws = 0;
 double   g_statCopyMs = 0.0;
@@ -1295,5 +1295,17 @@ void pumpEvents()
 }
 
 } // namespace webos
+
+// Variadic forwarder so engine files can log without declaring the webos
+// namespace: global linkage, formats through webos::log.
+void webosTexDiagLog(const char *fmt, ...)
+{
+	char buf[512];
+	va_list ap;
+	va_start(ap, fmt);
+	std::vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	webos::log("texdiag: %s", buf);
+}
 
 #endif // WEBOS_PLATFORM

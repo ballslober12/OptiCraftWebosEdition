@@ -7,8 +7,8 @@
   "sourceUrl": "https://github.com/ballslober12/OptiCraftWebosEdition",
   "ipkUrl": "https://github.com/ballslober12/OptiCraftWebosEdition/releases/latest/download/com.opticraft.webos_1.2.5_arm.ipk",
   "ipkHash": {
-    "sha256": "d29b9306c15c9fae7bdfa1e41ce5db52fe0f19c50870811055dd2d40e1a4909b"
+    "sha256": "e5833160555e62122239e3346500281c931a66969e20225de3baa9df0422212e"
   },
-  "ipkSize": 2844956,
-  "installedSize": 6817038
+  "ipkSize": 2858932,
+  "installedSize": 6846766
 }

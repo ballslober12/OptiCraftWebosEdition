@@ -339,6 +339,9 @@ EntityRenderer::EntityRenderer(Minecraft* minecraft)
 #if !defined(PS2_PLATFORM)
     BufferedImage lightmapImage(16, 16);
     lightmapTexture = minecraft->renderEngine->allocateAndSetupTexture(&lightmapImage, true);
+#if defined(WEBOS_PLATFORM)
+    { extern void webosTexDiagLog(const char*, ...); webosTexDiagLog("lightmap id=%d", static_cast<int>(lightmapTexture)); }
+#endif
 #endif
     updatedWorldProvider = nullptr;
 }

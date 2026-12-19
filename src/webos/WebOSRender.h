@@ -39,6 +39,11 @@ float scaleValue();
 bool scaleActive();
 void scaleFramebufferSize(int &width, int &height);
 
+// Raw GL code (the boot screen, the scale blit, screenshot readback) changes GL
+// state behind the render backend's per-unit state cache. Call this afterwards
+// so the next cached call goes through to GL instead of being elided.
+void invalidateStateCaches();
+
 // The window/drawable changed size (Display::setDisplayMode or a compositor
 // resize). Rebuilds the offscreen target at the new size.
 void scaleResize(int nativeWidth, int nativeHeight);

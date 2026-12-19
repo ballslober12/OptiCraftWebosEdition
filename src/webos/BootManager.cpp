@@ -21,6 +21,7 @@
 
 #include "platform/storage/AssetPak.h"
 #include "webos/WebOSPlatform.h"
+#include "webos/WebOSRender.h"
 
 #include <SDL.h>
 
@@ -1147,6 +1148,12 @@ static void restoreGlStateForGame()
 	glDepthMask(GL_TRUE);
 	glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+	// Every call above went straight to GL behind the render backend's state
+	// cache. Without this the backend still believes the boot screen's texture
+	// bindings, client-array enables and active texture unit are in effect, so
+	// the first in-world draws (compact terrain uses GL_SHORT positions,
+	// brightness on unit 1 and a colour array) reuse stale state.
+	webos::render::invalidateStateCaches();
 	while (glGetError() != GL_NO_ERROR) {}
 }
 

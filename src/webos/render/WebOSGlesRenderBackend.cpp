@@ -329,6 +329,29 @@ bool texHasFilter()
 	return t > 0 && static_cast<size_t>(t) < g_texHasFilter.size() && g_texHasFilter[static_cast<size_t>(t)];
 }
 
+// Non-power-of-two textures are complete in ES 1.x only with CLAMP_TO_EDGE
+// wrapping and no mipmaps. The Legacy UI art (title, startup logos, tickboxes,
+// tick, scroll arrow, pointer panel) is NPOT; keep those textures clamped no
+// matter what wrap a later renderTextureParameters() call asks for, so the
+// driver never samples them as an incomplete (black) texture.
+std::vector<unsigned char> g_texNpot;
+
+bool texIsNpot()
+{
+	const GLint t = g_boundTex[unitIndex()];
+	return t > 0 && static_cast<size_t>(t) < g_texNpot.size() && g_texNpot[static_cast<size_t>(t)] != 0;
+}
+
+void markTexNpot()
+{
+	const GLint t = g_boundTex[unitIndex()];
+	if (t <= 0)
+		return;
+	if (static_cast<size_t>(t) >= g_texNpot.size())
+		g_texNpot.resize(static_cast<size_t>(t) + 256, 0);
+	g_texNpot[static_cast<size_t>(t)] = 1;
+}
+
 void ensureTexFilter()
 {
 	if (!texGuardOn())
@@ -352,6 +375,143 @@ void checkTexError(const char *what, int w, int h)
 		webos::log("gl error 0x%x in %s (%dx%d, tex %d)", static_cast<unsigned>(e), what, w, h,
 		             static_cast<int>(g_boundTex[unitIndex()]));
 	}
+}
+
+// ------------------------------------------------------------ diagnostics ----
+// Temporary bring-up diagnostics for the in-world texture corruption report:
+// log the real GL state on the first terrain-like draws (texture + lightmap
+// coordinates), log every texture upload of interest, and report GL errors
+// right where they happen instead of only at the frame swap. Set gl_errors=0
+// or diag=0 in webos.cfg to silence them.
+#ifndef GL_ACTIVE_TEXTURE
+#define GL_ACTIVE_TEXTURE 0x84E0
+#endif
+#ifndef GL_CLIENT_ACTIVE_TEXTURE
+#define GL_CLIENT_ACTIVE_TEXTURE 0x84E1
+#endif
+#ifndef GL_TEXTURE_BINDING_2D
+#define GL_TEXTURE_BINDING_2D 0x8069
+#endif
+
+int g_diagDrawLogs = 0;
+int g_diagUploadLogs = 0;
+int g_diagErrorLogs = 0;
+int g_diagRecLogs = 0;
+int g_diagMisLogs = 0;
+int g_recListId = 0;
+int g_replayListId = 0;
+
+bool glErrorLoggingEnabled()
+{
+	static const bool on = webos::configInt("gl_errors", 1) != 0;
+	return on;
+}
+
+void diagGlErrors(const char *where, const RenderInterleavedMesh *m)
+{
+	if (!glErrorLoggingEnabled())
+		return;
+	// glGetError() can flush the pipeline on a tile GPU: check every draw only
+	// for the first frames, then sample every 128th draw.
+	if (m != nullptr)
+	{
+		static unsigned drawChecks = 0;
+		++drawChecks;
+		if (drawChecks > 300 && (drawChecks % 128u) != 0u)
+			return;
+	}
+	GLenum e;
+	for (int guard = 0; guard < 8 && (e = glGetError()) != GL_NO_ERROR; ++guard)
+	{
+		if (g_diagErrorLogs >= 60)
+			continue;
+		++g_diagErrorLogs;
+		if (m != nullptr)
+			webos::log("GL error 0x%04x after %s (primitive=%d count=%d stride=%d tex=%d/%d color=%d/%d bright=%d/%d shortPos=%d) unit=0x%x cachedBound={%d,%d} cachedTex2d={%d,%d} cachedArrays(v=%d t0=%d t1=%d c=%d n=%d)",
+				static_cast<unsigned>(e), where, static_cast<int>(m->primitive), m->count, m->stride,
+				m->hasTexture ? 1 : 0, m->texCoordOffset, m->hasColor ? 1 : 0, m->colorOffset,
+				m->hasBrightness ? 1 : 0, m->brightnessOffset, m->positionShort ? 1 : 0,
+				static_cast<unsigned>(g_activeUnit), g_boundTex[0], g_boundTex[1],
+				g_tex2dOn[0], g_tex2dOn[1],
+				g_cs.vertex ? 1 : 0, g_cs.tex0 ? 1 : 0, g_cs.tex1 ? 1 : 0,
+				g_cs.color ? 1 : 0, g_cs.normal ? 1 : 0);
+		else
+			webos::log("GL error 0x%04x after %s (unit=0x%x cachedBound={%d,%d} cachedTex2d={%d,%d})",
+				static_cast<unsigned>(e), where, static_cast<unsigned>(g_activeUnit),
+				g_boundTex[0], g_boundTex[1], g_tex2dOn[0], g_tex2dOn[1]);
+	}
+}
+
+void diagTerrainDrawState(const RenderInterleavedMesh &m, bool fromBuffer)
+{
+	static const bool on = webos::configInt("diag", 1) != 0;
+	static int expectedBind0 = -1;
+	static int expectedBind1 = -1;
+	static unsigned terrainSeen = 0;
+	if (!on || !m.hasBrightness || !m.hasTexture)
+		return;
+	if (g_diagDrawLogs >= 8)
+	{
+		++terrainSeen;
+		if (g_diagMisLogs >= 24)
+			return;
+		GLint realActive = -1, bind0 = -1, bind1 = -1;
+		glGetIntegerv(GL_ACTIVE_TEXTURE, &realActive);
+		if (static_cast<GLenum>(realActive) != GL_TEXTURE0)
+			glActiveTexture(GL_TEXTURE0);
+		glGetIntegerv(GL_TEXTURE_BINDING_2D, &bind0);
+		const int t0 = glIsEnabled(GL_TEXTURE_2D) ? 1 : 0;
+		glActiveTexture(GL_TEXTURE1);
+		glGetIntegerv(GL_TEXTURE_BINDING_2D, &bind1);
+		const int t1 = glIsEnabled(GL_TEXTURE_2D) ? 1 : 0;
+		if (static_cast<GLenum>(realActive) != GL_TEXTURE1)
+			glActiveTexture(static_cast<GLenum>(realActive));
+		if (expectedBind0 < 0) { expectedBind0 = bind0; expectedBind1 = bind1; }
+		if (bind0 != expectedBind0 || bind1 != expectedBind1 || t0 != 1 || t1 != 1 ||
+		    static_cast<GLenum>(realActive) != GL_TEXTURE0)
+		{
+			++g_diagMisLogs;
+			webos::log("terrain state mismatch #%d: list=%d stride=%d count=%d shortPos=%d realBound={%d,%d} expected={%d,%d} realActive=0x%x active=0x%x glTex2d={%d,%d} cachedBound={%d,%d} cachedTex2d={%d,%d}",
+				g_diagMisLogs, g_replayListId, m.stride, m.count, m.positionShort ? 1 : 0,
+				bind0, bind1, expectedBind0, expectedBind1, static_cast<unsigned>(realActive),
+				static_cast<unsigned>(g_activeUnit), t0, t1,
+				g_boundTex[0], g_boundTex[1], g_tex2dOn[0], g_tex2dOn[1]);
+		}
+		return;
+	}
+	++g_diagDrawLogs;
+
+	GLint realActive = -1, realClientActive = -1, realBind0 = -1, realBind1 = -1;
+	glGetIntegerv(GL_ACTIVE_TEXTURE, &realActive);
+	glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE, &realClientActive);
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &realBind0);
+	const GLenum savedActive = g_activeUnit;
+	execActiveTexture(GL_TEXTURE1);
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &realBind1);
+	execActiveTexture(savedActive);
+
+	GLint alphaFunc = 0, alphaRef = 0, blendSrc = 0, blendDst = 0;
+	GLboolean depthMask = GL_TRUE;
+	glGetIntegerv(GL_ALPHA_TEST_FUNC, &alphaFunc);
+	glGetIntegerv(GL_ALPHA_TEST_REF, &alphaRef);
+	glGetIntegerv(GL_BLEND_SRC, &blendSrc);
+	glGetIntegerv(GL_BLEND_DST, &blendDst);
+	glGetBooleanv(GL_DEPTH_WRITEMASK, &depthMask);
+
+	webos::log("terrain draw #%d: stride=%d count=%d primitive=%d shortPos=%d fromBuf=%d tex=%d/%d color=%d/%d bright=%d/%d | realActive=0x%x realClientActive=0x%x cachedUnit=0x%x realBound={%d,%d} cachedBound={%d,%d} cachedTex2d={%d,%d} glTex2d=%d | alphaTest=%d(0x%x ref=%.3f) blend=%d(0x%x/0x%x) fog=%d depthTest=%d depthMask=%d | arrays(v=%d t0=%d t1=%d c=%d n=%d)",
+		g_diagDrawLogs, m.stride, m.count, static_cast<int>(m.primitive), m.positionShort ? 1 : 0, fromBuffer ? 1 : 0,
+		m.hasTexture ? 1 : 0, m.texCoordOffset, m.hasColor ? 1 : 0, m.colorOffset,
+		m.hasBrightness ? 1 : 0, m.brightnessOffset,
+		static_cast<unsigned>(realActive), static_cast<unsigned>(realClientActive),
+		static_cast<unsigned>(g_activeUnit), realBind0, realBind1,
+		g_boundTex[0], g_boundTex[1], g_tex2dOn[0], g_tex2dOn[1],
+		glIsEnabled(GL_TEXTURE_2D) ? 1 : 0,
+		glIsEnabled(GL_ALPHA_TEST) ? 1 : 0, static_cast<unsigned>(alphaFunc), alphaRef / 65536.0,
+		glIsEnabled(GL_BLEND) ? 1 : 0, static_cast<unsigned>(blendSrc), static_cast<unsigned>(blendDst),
+		glIsEnabled(GL_FOG) ? 1 : 0, glIsEnabled(GL_DEPTH_TEST) ? 1 : 0,
+		depthMask ? 1 : 0,
+		g_cs.vertex ? 1 : 0, g_cs.tex0 ? 1 : 0, g_cs.tex1 ? 1 : 0,
+		g_cs.color ? 1 : 0, g_cs.normal ? 1 : 0);
 }
 
 void execColor(float r, float g, float b, float a)
@@ -410,6 +570,8 @@ void submitMesh(const void *base, bool fromBuffer, const RenderInterleavedMesh &
 	if (m.hasColor)
 		g_colorValid = false; // current colour is undefined after a colour-array draw
 
+	diagTerrainDrawState(m, fromBuffer);
+
 	if (m.primitive == RenderPrimitive::Quads)
 	{
 		// Quads are expanded through the shared index buffer, one batch at a time.
@@ -434,6 +596,7 @@ void submitMesh(const void *base, bool fromBuffer, const RenderInterleavedMesh &
 		setPointers(base, m);
 		glDrawArrays(static_cast<GLenum>(renderPrimitiveValue(m.primitive)), 0, m.count);
 	}
+	diagGlErrors("draw", &m);
 	(void)fromBuffer;
 }
 
@@ -489,27 +652,39 @@ void callList(int id)
 	auto it = g_lists.find(id);
 	if (it == g_lists.end() || g_listDepth >= kMaxListDepth)
 		return;
+	const int savedReplayList = g_replayListId;
+	if (g_listDepth == 0)
+		g_replayListId = id;
 	++g_listDepth;
 	const DisplayList &l = it->second;
 	for (const Cmd &c : l.cmds)
 		execCmd(l, c);
 	--g_listDepth;
+	g_replayListId = savedReplayList;
 }
 
 void execCmd(const DisplayList &list, const Cmd &c)
 {
 	switch (c.op)
 	{
-		case Op::Enable:        execEnable(static_cast<GLenum>(c.i0), true); break;
-		case Op::Disable:       execEnable(static_cast<GLenum>(c.i0), false); break;
+		case Op::Enable:
+			if (g_listDepth > 0 && c.i0 == GL_TEXTURE_2D && g_diagRecLogs < 48) { ++g_diagRecLogs; webos::log("replay Enable TEXTURE_2D list=%d depth=%d unit=0x%x", g_replayListId, g_listDepth, static_cast<unsigned>(g_activeUnit)); }
+			execEnable(static_cast<GLenum>(c.i0), true); break;
+		case Op::Disable:
+			if (g_listDepth > 0 && c.i0 == GL_TEXTURE_2D && g_diagRecLogs < 48) { ++g_diagRecLogs; webos::log("replay Disable TEXTURE_2D list=%d depth=%d unit=0x%x", g_replayListId, g_listDepth, static_cast<unsigned>(g_activeUnit)); }
+			execEnable(static_cast<GLenum>(c.i0), false); break;
 		case Op::BlendFunc:     glBlendFunc(static_cast<GLenum>(c.i0), static_cast<GLenum>(c.i1)); break;
 		case Op::DepthMask:     glDepthMask(c.i0 ? GL_TRUE : GL_FALSE); break;
 		case Op::DepthFunc:     glDepthFunc(static_cast<GLenum>(c.i0)); break;
 		case Op::AlphaFunc:     glAlphaFunc(static_cast<GLenum>(c.i0), c.f[0]); break;
 		case Op::CullFace:      glCullFace(static_cast<GLenum>(c.i0)); break;
 		case Op::ColorMask:     glColorMask(c.i0 & 1, (c.i0 >> 1) & 1, (c.i0 >> 2) & 1, (c.i0 >> 3) & 1); break;
-		case Op::BindTexture:   execBind(c.i0); break;
-		case Op::ActiveTexture: execActiveTexture(static_cast<GLenum>(c.i0)); break;
+		case Op::BindTexture:
+			if (g_listDepth > 0 && g_diagRecLogs < 48) { ++g_diagRecLogs; webos::log("replay BindTexture id=%d list=%d depth=%d unit=0x%x", c.i0, g_replayListId, g_listDepth, static_cast<unsigned>(g_activeUnit)); }
+			execBind(c.i0); break;
+		case Op::ActiveTexture:
+			if (g_listDepth > 0 && g_diagRecLogs < 48) { ++g_diagRecLogs; webos::log("replay ActiveTexture 0x%x list=%d depth=%d", static_cast<unsigned>(c.i0), g_replayListId, g_listDepth); }
+			execActiveTexture(static_cast<GLenum>(c.i0)); break;
 		case Op::MultiTexCoord: glMultiTexCoord4f(static_cast<GLenum>(c.i0), c.f[0], c.f[1], 0.0f, 1.0f); break;
 		case Op::Color4:        execColor(c.f[0], c.f[1], c.f[2], c.f[3]); break;
 		case Op::Normal3:       glNormal3f(c.f[0], c.f[1], c.f[2]); break;
@@ -559,7 +734,9 @@ inline Cmd *record(Op op)
 
 // The render-scale blit (see webos/WebOSRender.h) issues raw GL calls behind the
 // state cache's back, so every cached value has to be forgotten afterwards.
-void invalidateStateCaches()
+namespace
+{
+void invalidateStateCachesImpl()
 {
 	g_capInit = false;
 	for (GLint &b : g_boundTex)
@@ -574,7 +751,7 @@ void invalidateStateCaches()
 	g_boundArray = static_cast<GLuint>(-1);
 	g_boundIndex = static_cast<GLuint>(-1);
 }
-
+} // namespace
 } // namespace
 
 namespace PcOpenGlRenderBackend
@@ -636,13 +813,19 @@ void renderColorMask(bool red, bool green, bool blue, bool alpha)
 
 void renderBindTexture(int texture)
 {
-	if (Cmd *c = record(Op::BindTexture)) { c->i0 = texture; return; }
+	if (texture <= 0)
+		return;
+	// Record for display-list replay, but also bind for real: uploads
+	// (glTexImage2D/glTexSubImage2D) and texture parameters issued while a
+	// list is being compiled are immediate GL calls and would otherwise hit
+	// whatever texture happened to be bound before the capture started.
+	if (Cmd *c = record(Op::BindTexture)) { c->i0 = texture; }
 	execBind(texture);
 }
 
 void renderSetActiveTextureUnit(int textureUnit)
 {
-	if (Cmd *c = record(Op::ActiveTexture)) { c->i0 = textureUnit; return; }
+	if (Cmd *c = record(Op::ActiveTexture)) { c->i0 = textureUnit; }
 	execActiveTexture(static_cast<GLenum>(textureUnit));
 }
 
@@ -696,6 +879,8 @@ void renderDeleteTextures(int count, const int *textures)
 				b = 0;
 		if (texGuardOn() && textures[i] > 0 && static_cast<size_t>(textures[i]) < g_texHasFilter.size())
 			g_texHasFilter[static_cast<size_t>(textures[i])] = 0;
+		if (textures[i] > 0 && static_cast<size_t>(textures[i]) < g_texNpot.size())
+			g_texNpot[static_cast<size_t>(textures[i])] = 0;
 	}
 }
 
@@ -714,6 +899,7 @@ void renderTextureSubImageRgba(int level, int x, int y, int width, int height, c
 	const double t0 = monoMs();
 	glTexSubImage2D(GL_TEXTURE_2D, level, x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 	checkTexError("TexSubImage2D", width, height);
+	diagGlErrors("TexSubImage2D", nullptr);
 	++webos::g_statUploads;
 	webos::g_statUploadKB += width * height * 4 / 1024.0;
 	webos::g_statUploadMs += monoMs() - t0;
@@ -727,6 +913,23 @@ void renderTextureImageRgba(int level, int width, int height, const void *pixels
 		ensureTexFilter();
 	glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 	checkTexError("TexImage2D", width, height);
+	if (level == 0 && width >= 64 && height >= 64 && g_diagUploadLogs < 24)
+	{
+		++g_diagUploadLogs;
+		webos::log("tex upload %dx%d -> id=%d (unit=0x%x cachedBound={%d,%d})",
+			width, height, static_cast<int>(g_boundTex[unitIndex()]),
+			static_cast<unsigned>(g_activeUnit), g_boundTex[0], g_boundTex[1]);
+	}
+	diagGlErrors("TexImage2D", nullptr);
+	if (level == 0 && (width <= 0 || height <= 0 ||
+	                   (width & (width - 1)) != 0 || (height & (height - 1)) != 0))
+	{
+		// NPOT (see g_texNpot): force clamp right at the upload, whichever wrap
+		// the parameter call before this one may have set.
+		markTexNpot();
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	}
 	++webos::g_statUploads;
 	webos::g_statUploadKB += width * height * 4 / 1024.0;
 	webos::g_statUploadMs += monoMs() - t0;
@@ -735,10 +938,11 @@ void renderTextureImageRgba(int level, int width, int height, const void *pixels
 void renderTextureParameters(bool blur, bool /*mipmaps*/, bool clamp)
 {
 	markTexFilter(true);
+	const bool effectiveClamp = clamp || texIsNpot();
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, blur ? GL_LINEAR : GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, blur ? GL_LINEAR : GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, clamp ? GL_CLAMP_TO_EDGE : GL_REPEAT);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, clamp ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, effectiveClamp ? GL_CLAMP_TO_EDGE : GL_REPEAT);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, effectiveClamp ? GL_CLAMP_TO_EDGE : GL_REPEAT);
 }
 
 void renderApplyTextureQuality(bool blur, int /*mipmapLevel*/, bool /*mipmapLinear*/, int /*anisotropy*/)
@@ -979,6 +1183,7 @@ void renderBeginDisplayList(int list)
 		it = g_lists.emplace(list, DisplayList()).first;
 	freeList(it->second);
 	g_rec = &it->second;
+	g_recListId = list;
 }
 
 void renderEndDisplayList()
@@ -1094,9 +1299,27 @@ bool renderDrawInterleaved(const RenderInterleavedMesh &mesh)
 		rec.layout.data = nullptr;
 		const size_t bytes = static_cast<size_t>(mesh.count) * static_cast<size_t>(mesh.stride);
 		rec.bytes.resize(bytes);
-		std::memcpy(rec.bytes.data(),
-		            static_cast<const unsigned char *>(mesh.data) + static_cast<size_t>(mesh.first) * static_cast<size_t>(mesh.stride),
-		            bytes);
+		const unsigned char *srcBytes = static_cast<const unsigned char *>(mesh.data) + static_cast<size_t>(mesh.first) * static_cast<size_t>(mesh.stride);
+		std::memcpy(rec.bytes.data(), srcBytes, bytes);
+		if (g_diagRecLogs < 16 && mesh.hasTexture)
+		{
+			++g_diagRecLogs;
+			float u = -99.0f, v = -99.0f;
+			if (mesh.stride >= mesh.texCoordOffset + 8)
+			{
+				std::memcpy(&u, srcBytes + mesh.texCoordOffset, 4);
+				std::memcpy(&v, srcBytes + mesh.texCoordOffset + 4, 4);
+			}
+			std::int32_t col = 0, bright = 0;
+			if (mesh.hasColor && mesh.stride >= mesh.colorOffset + 4)
+				std::memcpy(&col, srcBytes + mesh.colorOffset, 4);
+			if (mesh.hasBrightness && mesh.stride >= mesh.brightnessOffset + 8)
+				std::memcpy(&bright, srcBytes + mesh.brightnessOffset, 4);
+			webos::log("rec draw #%d list=%d stride=%d count=%d shortPos=%d tex=%d/%d uv0=(%.3f,%.3f) col0=0x%08x bright0=0x%08x bound={%d,%d}",
+				g_diagRecLogs, g_recListId, mesh.stride, mesh.count, mesh.positionShort ? 1 : 0,
+				mesh.texCoordOffset, mesh.stride, u, v,
+				static_cast<unsigned>(col), static_cast<unsigned>(bright), g_boundTex[0], g_boundTex[1]);
+		}
 		rec.layout.first = 0;
 		g_rec->draws.push_back(std::move(rec));
 		Cmd *c = record(Op::Draw);
@@ -1167,10 +1390,18 @@ namespace webos
 {
 namespace render
 {
+
+void invalidateStateCaches()
+{
+	::invalidateStateCachesImpl();
+}
+
 namespace
 {
 
 typedef void (GL_APIENTRY *PFN_GEN_FBO)(GLsizei, GLuint *);
+typedef void (GL_APIENTRY *PFN_BIND_FBO)(GLenum, GLuint);
+typedef void (GL_APIENTRY *PFN_FBO_TEXTURE)(GLenum, GLenum, GLenum, GLuint, GLint);
 typedef void (GL_APIENTRY *PFN_BIND_FBO)(GLenum, GLuint);
 typedef void (GL_APIENTRY *PFN_FBO_TEXTURE)(GLenum, GLenum, GLenum, GLuint, GLint);
 typedef void (GL_APIENTRY *PFN_FBO_RENDERBUFFER)(GLenum, GLenum, GLenum, GLuint);

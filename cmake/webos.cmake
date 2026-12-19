@@ -65,7 +65,9 @@ mcbeta_exclude_sources(WEBOS_SOURCES
 #   OpenGL file it replaces is excluded above).
 # Multiplayer: POSIX TCP backend in src/webos/JavaNetwork_webos.cpp replaces the
 # SDL_net desktop one.
-# Audio: the desktop SDL2 mixer (SoundManager_PC) is used as-is.
+# Audio: SoundManager_WEBOS decodes the PS2-format assets in assets.pak
+# (.adp/.pcm) and plays through PulseAudio (libpulse-simple) with an SDL2
+# audio fallback; it replaces the desktop SoundManager_PC.
 mcbeta_select_platform_backends(WEBOS_SOURCES PC PC PC)
 mcbeta_select_backend(WEBOS_SOURCES platform Resources WEBOS
     "[/\\\\]platform[/\\\\]Resources_(PC|WII|PS2)\\.cpp$")
@@ -73,8 +75,11 @@ mcbeta_select_backend(WEBOS_SOURCES platform InputBackend WEBOS
     "[/\\\\]platform[/\\\\]InputBackend_(PC|WII|PS2)\\.cpp$")
 mcbeta_select_backend(WEBOS_SOURCES platform ClientPlatformPolicy WEBOS
     "[/\\\\]platform[/\\\\]ClientPlatformPolicy_(PC|WII|PS2)\\.cpp$")
+mcbeta_select_backend(WEBOS_SOURCES platform/audio SoundManager WEBOS
+    "[/\\\\]platform[/\\\\]audio[/\\\\]SoundManager_(PC|NETCAST|WII|PS2)\\.cpp$")
 
 list(APPEND WEBOS_SOURCES
+    "${CMAKE_SOURCE_DIR}/src/ps2/audio/Ps2AdpcmStreamDecoder.cpp"   # PS2-format sound assets (.adp)
     "${CMAKE_SOURCE_DIR}/external/zlib/contrib/minizip/ioapi.c"
     "${CMAKE_SOURCE_DIR}/external/zlib/contrib/minizip/unzip.c")
 

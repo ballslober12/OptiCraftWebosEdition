@@ -8,6 +8,7 @@
 #include "IBlockAccess.h"
 #include "OptiFineResource.h"
 #include "RenderEngine.h"
+#include "Minecraft.h"
 
 RenderEngine *ConnectedTextures::renderEngine = nullptr;
 std::vector<std::vector<ConnectedProperties>> ConnectedTextures::blockProperties;
@@ -99,7 +100,14 @@ void ConnectedTextures::update(RenderEngine *engine)
 
 int_t ConnectedTextures::getTerrainTextureId()
 {
-	return renderEngine != nullptr ? renderEngine->getTexture("/terrain.png") : 0;
+	RenderEngine *engine = renderEngine;
+	if (engine == nullptr)
+	{
+		Minecraft *mc = Config::getMinecraft();
+		if (mc != nullptr)
+			engine = mc->renderEngine;
+	}
+	return engine != nullptr ? engine->getTexture("/terrain.png") : 0;
 }
 
 int_t ConnectedTextures::getCtmTextureId()

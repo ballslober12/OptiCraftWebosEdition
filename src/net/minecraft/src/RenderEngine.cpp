@@ -13,6 +13,13 @@
 #include <iostream>
 #include <stdexcept>
 
+#ifdef WEBOS_PLATFORM
+namespace webos { void log(const char *fmt, ...) __attribute__((format(printf, 1, 2))); }
+#define TEXDIAG(...) webos::log(__VA_ARGS__)
+#else
+#define TEXDIAG(...) do {} while (0)
+#endif
+
 #include "Block.h"
 #include "BlockFire.h"
 #include "BlockPortal.h"
@@ -170,6 +177,16 @@ static int_t resolveMipmapLevel(int_t configuredLevel, int_t width, int_t height
 			configuredLevel = 0;
 	}
 	return clampMipmapLevelForSize(configuredLevel, width, height);
+}
+
+// OpenGL ES 1.x only treats a non-power-of-two texture as complete when it is
+// clamped and not mipmapped. The Legacy UI art (title, startup logos,
+// tickboxes, tick, scroll arrow, pointer panel, panorama strip) is all NPOT;
+// uploaded with the default GL_REPEAT wrap those textures sample as an
+// incomplete texture (a solid black quad) on the TV's ES 1.1 driver.
+static bool isPowerOfTwoSize(int_t width, int_t height)
+{
+	return width > 0 && height > 0 && (width & (width - 1)) == 0 && (height & (height - 1)) == 0;
 }
 
 void RenderEngine::getTextureMemoryStats(std::size_t *textureIds,
@@ -460,6 +477,8 @@ bool RenderEngine::loadTextureStreamInto(const std::string &s, int_t texture, st
 		else if (image && normalizedPath == "/gui/items.png")
 			Config::setIconWidthItems(image->getWidth() / 16);
 		setupTexture(uploadImage, texture, isTileAtlasResource(s), isTerrainAlphaFixResource(s));
+		TEXDIAG("tex setup '%s' id=%d ok=1 up=%dx%d", s.c_str(), static_cast<int>(texture),
+			static_cast<int>(uploadImage->getWidth()), static_cast<int>(uploadImage->getHeight()));
 	}
 	catch (...)
 	{
@@ -468,6 +487,7 @@ bool RenderEngine::loadTextureStreamInto(const std::string &s, int_t texture, st
 		       s.c_str());
 #endif
 		setupTexture(missingTextureImage.get(), texture, isTileAtlasResource(s), isTerrainAlphaFixResource(s));
+		TEXDIAG("tex setup '%s' id=%d ok=0 up=missing", s.c_str(), static_cast<int>(texture));
 		loaded = false;
 	}
 
@@ -624,6 +644,7 @@ int_t RenderEngine::getTexture(const std::string &s)
 			const std::uint32_t textureRetryStart = platformProfileRenderPhaseBegin();
 #endif
 			const bool retryLoaded = loadTextureInto(s, it->second);
+			TEXDIAG("tex retry '%s' id=%d ok=%d", s.c_str(), static_cast<int>(it->second), retryLoaded ? 1 : 0);
 #if PLATFORM_PS2 && MC_LOG_LEVEL > 2
 			platformProfileTextureLookup(s.c_str(), false, retryLoaded && renderTextureIsValid(it->second),
 				platformProfileRenderPhaseBegin() - textureRetryStart);
@@ -643,6 +664,7 @@ int_t RenderEngine::getTexture(const std::string &s)
 	std::vector<int_t> single(1);
 	GLAllocation::generateTextureNames(single);
 	int_t texture = single[0];
+	TEXDIAG("tex new '%s' id=%d", s.c_str(), static_cast<int>(texture));
 
 #if PLATFORM_PS2
 	if (shouldLoadTextureAsync(s))
@@ -725,6 +747,9 @@ int_t RenderEngine::allocateAndSetupTexture(BufferedImage *bufferedimage, bool h
 	std::vector<int_t> single(1);
 	GLAllocation::generateTextureNames(single);
 	int_t texture = single[0];
+	TEXDIAG("tex alloc id=%d %s %dx%d", static_cast<int>(texture), bufferedimage ? "img" : "null",
+		bufferedimage ? static_cast<int>(bufferedimage->getWidth()) : 0,
+		bufferedimage ? static_cast<int>(bufferedimage->getHeight()) : 0);
 	setupTexture(bufferedimage != nullptr ? bufferedimage : missingTextureImage.get(), texture, false, false, highPrecision);
 	if (bufferedimage != nullptr)
 	{
@@ -749,6 +774,8 @@ void RenderEngine::setupTexture(BufferedImage *bufferedimage, int_t texture, boo
 
 	int_t width = bufferedimage->getWidth();
 	int_t height = bufferedimage->getHeight();
+	const bool powerOfTwo = isPowerOfTwoSize(width, height);
+	const bool uploadClamp = clampTexture || !powerOfTwo;
 	textureDimensions[texture] = std::make_pair(width, height);
 	if (highPrecision)
 		textureHighPrecision[texture] = true;
@@ -838,15 +865,15 @@ void RenderEngine::setupTexture(BufferedImage *bufferedimage, int_t texture, boo
 	// across a 16x16 tile atlas and the artefacts are obvious at Minecraft's
 	// scale. This is the format that costs half the memory and almost no
 	// appearance, not the one that costs a quarter and looks it.
-	const int_t nativeMaxLevel = useMipmaps ? resolveMipmapLevel(mipmapLevel, width, height) : 0;
+	const int_t nativeMaxLevel = (useMipmaps && powerOfTwo) ? resolveMipmapLevel(mipmapLevel, width, height) : 0;
 	bool nativeTextureReady = renderTextureBeginUpload(texture, width, height, nativeMaxLevel,
-	                                                 blurTexture, clampTexture, tileAtlas, highPrecision);
+	                                                 blurTexture, uploadClamp, tileAtlas, highPrecision);
 	if (nativeTextureReady)
 	{
 		// GX recreates its native texture object in renderTextureBeginUpload(), so
 		// quality state applied before this point would be reset. Apply the common
 		// sampling policy only after the backend has created/rebound its object.
-		renderTextureParameters(blurTexture, nativeMaxLevel > 0, clampTexture);
+		renderTextureParameters(blurTexture, nativeMaxLevel > 0, uploadClamp);
 #if PLATFORM_TEXTURE_QUALITY_CONTROLS
 		renderApplyTextureQuality(blurTexture, nativeMaxLevel, Config::isMipmapLinear(), Config::getAnisotropicFilterLevel());
 #endif
@@ -904,10 +931,11 @@ void RenderEngine::setupTexture(BufferedImage *bufferedimage, int_t texture, boo
 
 void RenderEngine::updateTextureSubImage(const std::vector<int_t> &ai, int_t width, int_t height, int_t texture)
 {
-	const int_t mipmapLevel = resolveMipmapLevel(Config::getMipmapLevel(), width, height);
+	const bool powerOfTwo = isPowerOfTwoSize(width, height);
+	const int_t mipmapLevel = powerOfTwo ? resolveMipmapLevel(Config::getMipmapLevel(), width, height) : 0;
 	useMipmaps = mipmapLevel > 0;
 	renderBindTexture(texture);
-	renderTextureParameters(blurTexture, mipmapLevel > 0, clampTexture);
+	renderTextureParameters(blurTexture, mipmapLevel > 0, clampTexture || !powerOfTwo);
 #if PLATFORM_TEXTURE_QUALITY_CONTROLS
 	renderApplyTextureQuality(blurTexture, mipmapLevel, Config::isMipmapLinear(), Config::getAnisotropicFilterLevel());
 #endif
@@ -948,9 +976,10 @@ void RenderEngine::updateTextureSubImageRegion(int_t texture, int_t x, int_t y, 
 	if (!getTextureDimensions(texture, &targetWidth, &targetHeight) || x < 0 || y < 0 || x + width > targetWidth || y + height > targetHeight)
 		return;
 
-	const int_t mipmapLevel = resolveMipmapLevel(Config::getMipmapLevel(), targetWidth, targetHeight);
+	const bool powerOfTwo = isPowerOfTwoSize(targetWidth, targetHeight);
+	const int_t mipmapLevel = powerOfTwo ? resolveMipmapLevel(Config::getMipmapLevel(), targetWidth, targetHeight) : 0;
 	renderBindTexture(texture);
-	renderTextureParameters(blurTexture, mipmapLevel > 0, clampTexture);
+	renderTextureParameters(blurTexture, mipmapLevel > 0, clampTexture || !powerOfTwo);
 #if PLATFORM_TEXTURE_QUALITY_CONTROLS
 	renderApplyTextureQuality(blurTexture, mipmapLevel, Config::isMipmapLinear(), Config::getAnisotropicFilterLevel());
 #endif
@@ -1599,6 +1628,7 @@ bool RenderEngine::updateStaticProceduralTextureFx(TextureFX *texturefx)
 
 void RenderEngine::deleteTexture(int_t i)
 {
+	TEXDIAG("tex delete id=%d", static_cast<int>(i));
 	textureNameToImageMap.erase(i);
 	textureHighPrecision.erase(i);
 	textureDimensions.erase(i);
